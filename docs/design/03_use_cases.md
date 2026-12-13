@@ -112,13 +112,13 @@ flowchart LR
   1. ビルドは `selection.json` を読み、各アイコンの候補 SVG を取り出す
   2. SVG を正規化し（`class` 除去、`aria-label` 付与）、`dist/icons/` に書き出す
   3. `descriptions.json` を読み、各アイコンに ID・説明・使う場面・使わない場面・別名を付けて `catalog.jsonl` に書き出す
-  4. SKILL.md を生成する（FR-010）
+  4. SKILL.md（CLI の使い方）を生成する（FR-010）
   5. ライセンス表記を `THIRD-PARTY-NOTICES.md` に出力する（FR-011）
 - 代替フロー：
   - 3a. 説明が未入力のアイコンがある → 名前とタグからたたき台を生成し、標準出力に「未確認の ID」を列挙する
 - 例外フロー：
   - E1. `selection.json` の名前が候補に無い → ビルドを失敗させ、未解決の名前を一覧で出す（R-02 の対策）
-- 事後条件：`dist/` が更新され、MCP と SKILL.md が同じ内容を参照する
+- 事後条件：`dist/` が更新され、MCP と CLI（`search` / `get`）と SKILL.md が同じカタログを参照する
 - ビジネスルール：BR-04 取り込み元の版は `iconkit.lock.json` に記録し、更新は `iconkit import --update` で明示的に行う
 
 ### UC-005：エージェントに iconkit を登録する 〔US-006〕
@@ -126,10 +126,10 @@ flowchart LR
 - 事前条件：Node.js 20 以上がある
 - トリガー：開発者がエージェントの設定を開く
 - 基本フロー：
-  1. 設定に MCP サーバー `iconkit`（コマンド `npx`、引数 `iconkit mcp`）を追加する
+  1. 設定に MCP サーバー `iconkit`（コマンド `npx`、引数 `-y iconkit mcp`）を追加する
   2. エージェントを起動し、ツール一覧に 3 ツールが現れることを確認する
 - 代替フロー：
-  - 1a. MCP を設定できない環境 → 生成済みの SKILL.md をエージェントのスキル置き場に置く
+  - 1a. MCP を設定できない環境 → 生成済みの SKILL.md をエージェントのスキル置き場に置く。AI は SKILL.md の案内に従い、シェルで `iconkit search` と `iconkit get` を使う（FR-012）
 - 例外フロー：
-  - E1. 初回起動でパッケージの取得に失敗する → ネットワーク確認のあと再実行する（初回のみ取得が必要）
+  - E1. 初回起動でパッケージの取得に失敗する → ネットワーク確認のあと再実行する（初回のみ取得が必要。頻繁に使う場合は `npm i -g iconkit` を案内する）
 - 事後条件：AI が UC-001、UC-002 を実行できる

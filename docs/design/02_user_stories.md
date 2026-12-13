@@ -100,5 +100,5 @@ flowchart LR
 **開発者として、エージェントごとに使い方を覚え直さないために、MCP の設定 1 行で iconkit を登録したい。**
 
 受け入れ基準：
-- Given Node.js がある PC When エージェントの設定に `npx iconkit mcp` を追加する Then ツール一覧に `search_icons`、`get_icon`、`list_categories` が現れる
-- Given MCP を設定できない環境 When SKILL.md を読み込ませる Then 収録済みアイコンの一覧と使い方が分かる
+- Given Node.js がある PC When エージェントの設定に `npx -y iconkit mcp` を追加する Then ツール一覧に `search_icons`、`get_icon`、`list_categories` が現れる
+- Given MCP を設定できない環境 When SKILL.md を読み込ませる Then AI がシェルで `iconkit search` と `iconkit get` を使ってアイコンを探し、コードを得られる

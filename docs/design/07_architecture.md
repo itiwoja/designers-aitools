@@ -10,7 +10,7 @@
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
 | Q-03 | トレードオフ | 各エージェントの MCP 登録形式は README の例で十分か、登録を補助する `iconkit doctor` を足すか | A: README の例のみ ／ B: `doctor` コマンドを足す | A（v0.1 は 4 種類の設定例で足りる。要望が出てから足す） | UC-005 |
-| R-03 | リスク | npm への初回公開前に、パッケージ名 `iconkit` を他人が取る | — | 公開までに `npm owner add` の準備を済ませ、取得後は速やかに公開する | FR-009 |
+| R-03 | リスク | npm への初回公開前に、パッケージ名 `iconkit` を他人が取る | — | 公開までに `npm owner add` の準備を済ませ、取得後は速やかに公開する。取られていた場合はスコープ付き（`@<org>/iconkit`）に変える | FR-009 |
 
 ## 全体図
 ```mermaid
@@ -110,6 +110,7 @@ flowchart TB
 | CLI `gallery` | 候補一覧を埋め込んだ HTML と SVG を出力する | FR-002 |
 | CLI `build` | 選択の解決、SVG 正規化、ID 付与、`catalog.jsonl`・SKILL.md・NOTICES の生成 | FR-004、FR-005、FR-010、FR-011 |
 | CLI `mcp` | カタログを読み込み、MCP サーバーを起動する | FR-009 |
+| CLI `search` / `get` | MCP を設定できない環境向けに、SearchEngine と CodeFormatter をシェルから呼び、結果を JSON で標準出力する | FR-012 |
 | CatalogLoader | `catalog.jsonl` をメモリ上の配列に読む。ID と名前の索引を作る | NFR-001 |
 | SearchEngine | クエリの分割、カテゴリ絞り込み、一致点の計算、並べ替え | FR-006 |
 | CodeFormatter | 形式（`react` / `svg` / `html`）に応じた文字列の生成 | FR-007 |
@@ -117,8 +118,8 @@ flowchart TB
 
 ## デプロイ構成・環境
 - 環境は 1 つ（ローカル PC）。stg / prod の区別はない。
-- 公開は `npm publish` のみ。利用者は `npx iconkit mcp` で最新版を取得する。
-- 開発中は `npx iconkit mcp` の代わりに `node dist/cli.js mcp` を使う。
+- 公開は `npm publish` のみ。利用者は `npx -y iconkit mcp` で最新版を取得する。頻繁に使う場合は `npm i -g iconkit` を案内し、起動時の取得を省く。
+- 開発中は `npx -y iconkit mcp` の代わりに `node dist/cli.js mcp` を使う。
 
 ## 認証・認可方式
 - なし。MCP サーバーは stdio のみで、起動したプロセスの所有者だけが使える（NFR-005）。

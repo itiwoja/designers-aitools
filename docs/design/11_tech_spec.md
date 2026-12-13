@@ -3,7 +3,7 @@
 
 > **3行で**
 > 1. iconkit は、管理者が目で選んだアイコンを説明付きのカタログにし、MCP の 3 ツールで AI に渡す npm パッケージです。
-> 2. TypeScript / Node.js 20 で作り、DB もサーバーも持たず、`npx iconkit mcp` で起動します。
+> 2. TypeScript / Node.js 20 で作り、DB もサーバーも持たず、`npx -y iconkit mcp` で起動します。MCP を設定できない環境向けに、同じパッケージの CLI `iconkit search` / `iconkit get` と、その使い方を書いた SKILL.md を同梱します。
 > 3. v0.1 はアイコン（MIT、Tabler）のみ。HTTP の MCP、認証、アイコン以外の素材は対象外です。
 
 ## 🧭 判断してほしいこと
@@ -14,7 +14,7 @@
 | Q-03 | トレードオフ | エージェントごとの登録を README の例で済ませるか、`doctor` コマンドを足すか | README の例のみ | UC-005 | [07](07_architecture.md) |
 | R-01 | リスク | AI がカタログを使わず絵文字・自作 SVG を書く | ツール説明と SKILL.md に「代用せず報告する」旨を入れる | FR-006, FR-010 | [04](04_functional_spec.md) |
 | R-02 | リスク | 取り込み元の改名で選択名が外れる | 取り込み版を固定し、ビルド時に未解決の名前を出す | FR-004 | [04](04_functional_spec.md) |
-| R-03 | リスク | 公開前にパッケージ名 `iconkit` を取られる | 公開までに取得の準備を済ませる | FR-009 | [07](07_architecture.md) |
+| R-03 | リスク | 公開前にパッケージ名 `iconkit` を取られる | 公開までに取得の準備を済ませる。取られていた場合はスコープ付きに変える | FR-009 | [07](07_architecture.md) |
 
 ## 全体図
 ```mermaid
@@ -24,7 +24,7 @@ flowchart LR
   Agent([AI エージェント]) -->|stdio| MCP[iconkit MCP]
   D --> MCP
   D -->|npx 公開| Npm[(npm)]
-  Npm -->|npx iconkit mcp| MCP
+  Npm -->|npx -y iconkit mcp| MCP
 ```
 見てほしいところ：左から右へ「作って、公開して、使う」の一方向です。
 
@@ -63,6 +63,7 @@ flowchart LR
 | FR-009 | MCP サーバーの起動 | Must |
 | FR-010 | SKILL.md の生成 | Should |
 | FR-011 | ライセンス表記 | Must |
+| FR-012 | CLI での検索・取得（`search` / `get`） | Should |
 
 詳細：[04_functional_spec.md](04_functional_spec.md#機能一覧)。
 
@@ -115,8 +116,10 @@ flowchart LR
   | `iconkit gallery` | ギャラリーの生成 | `dist/gallery/index.html` |
   | `iconkit build` | カタログ・SKILL.md・NOTICES の生成 | `dist/catalog.jsonl`、`dist/icons/`、`dist/skill/`、`THIRD-PARTY-NOTICES.md` |
   | `iconkit mcp` | MCP サーバーの起動 | stdio の JSON-RPC |
+  | `iconkit search <語>` | 予備の検索。API-001 と同じ処理・同じ JSON | 標準出力の JSON |
+  | `iconkit get <id>` | 予備の取得。API-002 と同じ処理・同じ JSON | 標準出力の JSON |
 
-- エージェントの設定例（`npx -y iconkit mcp` を登録する）。README に同じ内容を載せる。
+- エージェントの設定例（`npx -y iconkit mcp` を登録する）。README に同じ内容を載せる。頻繁に使う場合は `npm i -g iconkit` で入れ、`command` を `iconkit` にすることも案内する。
 
   | エージェント | 設定先 | 記述 |
   |---|---|---|
@@ -138,7 +141,7 @@ flowchart LR
 |---|---|---|---|
 | R-01 | AI がカタログを使わず絵文字・自作 SVG を書く | ツール説明と SKILL.md に「代用せず報告する」旨を明記 | FR-006, FR-010 |
 | R-02 | 取り込み元の改名で選択名が外れる | 取り込み版を固定し、ビルド時に未解決の名前を出す | FR-004, BR-04 |
-| R-03 | 公開前にパッケージ名を取られる | 取得の準備を早めに済ませる | D-07 |
+| R-03 | 公開前にパッケージ名を取られる | 取得の準備を早めに済ませる。取られていた場合はスコープ付きに変える | D-07 |
 
 ## 13. 未決事項・Claude判断（おまかせ）で決めた項目
 - 未決：Q-01（説明文の言語）、Q-02（ギャラリーの並び順）、Q-03（登録補助コマンドの有無）。
