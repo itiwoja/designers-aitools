@@ -1,43 +1,35 @@
 # 04. 機能仕様
-- プロジェクト：iconkit ／ 版数：v0.1（2026-12-13） ／ インプット：[03_use_cases.md](03_use_cases.md)
+- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[03_use_cases.md](03_use_cases.md)
 
 > **3行で**
-> 1. 機能は「作る側」5 つ（取り込み・ギャラリー・選択・ビルド・説明）と「使う側」4 つ（MCP ツール 3 つと、予備の CLI 1 つ）です。
-> 2. 検索結果に SVG を含めないこと、ID が `tabler.search` の形であることが仕様の核です。
-> 3. 認証・権限はありません。ローカルの 1 人の利用者がすべての機能を使えます。
+> 1. サーバー起動・認証（FR-001）、MCP 読み書き 5 ツール（FR-002〜005）、SVG サニタイズ（FR-006）、Web 管理 UI（FR-007〜009）の 9 機能で構成します。
+> 2. 検索は `Intl.Segmenter`（`ja`）による単語分割＋重み付きスコア加算、SVG は登録時に必ずサニタイズと `aria-hidden="true"` 付与を行います。
+> 3. すべてのデータ操作は SQLite（`TBL-001`, `TBL-002`）に即時永続化され、MCP と Web UI で同じ最新状態を参照します。
 
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
-| R-01 | リスク | AI がカタログを無視して絵文字を使う | — | FR-010 の SKILL.md と各ツールの説明文に「無い場合は自作せず報告する」旨を入れる | FR-006, FR-010 |
-| R-02 | リスク | 取り込み元の改名で選択名が外れる | — | FR-004 でビルド時に未解決の名前を出す | FR-004 |
+| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | `search_icons` / `register_icon` のツール説明に案内を明記し、Web UI に `sourceType: "mcp"` フィルタを設ける | [FR-002](#fr-002search_icons日本語複合語タグ検索), [FR-004](#fr-004register_icon登録更新) |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | — | 登録・更新時のサーバー側サニタイズ、64KB 上限、厳格な CSP を適用する | [FR-006](#fr-006svg-サニタイズ軽量正規化) |
 
 ## 全体図
 ```mermaid
 flowchart TB
-  subgraph 作る側
-    F1[FR-001 取り込み] --> F2[FR-002 ギャラリー]
-    F2 --> F3[FR-003 選択の保存]
-    F3 --> F4[FR-004 ビルド]
-    F5[FR-005 説明] --> F4
-    F4 --> F11[FR-011 ライセンス表記]
-  end
-  subgraph 使う側
-    F9[FR-009 MCP 起動] --> F6[FR-006 search_icons]
-    F9 --> F7[FR-007 get_icon]
-    F9 --> F8[FR-008 list_categories]
-    F12[FR-012 CLI search / get]
-  end
-  F4 -.-> F9
-  F4 -.-> F12
+  Req[HTTP リクエスト] --> FR1[FR-001 認証・ルーティング]
+  FR1 -->|/mcp| MCP[FR-002 search / FR-003 get / FR-004 register / FR-005 categories・delete]
+  FR1 -->|/api/*・/| Web[FR-007 閲覧・コピー / FR-008 D&D登録・編集・削除 / FR-009 ログイン]
+  MCP --> San[FR-006 SVG サニタイズ]
+  Web --> San
+  San --> DB[(SQLite TBL-001・TBL-002)]
 ```
-見てほしいところ：作る側の成果物（`dist/`）を、使う側が読むだけです。使う側がカタログを書き換えることはありません。
+見てほしいところ：MCP 経由と Web UI 経由のどちらの書き込みも必ず `FR-006 SVG サニタイズ` を通過してから SQLite に入ります。
 
 ## 要点
-- [FR-004](#fr-004カタログのビルド)：正規化と ID 付与の規則
-- [FR-006](#fr-006search_iconsアイコンを探す)：一致判定と並び順
-- [FR-007](#fr-007get_iconコードと-svg-の取得)：返す形式
-- [権限マトリクス](#権限マトリクス)：全機能を管理者 1 人が使う
+- [機能一覧](#機能一覧)：`FR-001`〜`FR-009`（Must 8 件、Should 1 件）
+- [FR-002](#fr-002search_icons日本語複合語タグ検索)：`Intl.Segmenter` 単語分割と重み付きスコア表
+- [FR-004](#fr-004register_icon登録更新) / [FR-006](#fr-006svg-サニタイズ軽量正規化)：上書き保護と危険要素除去ルール
+- [FR-007 / FR-008](#fr-007web-ui-一覧検索プレビューコピー)：Web 管理 UI と複数 D&D 一括投入
+- [権限マトリクス](#権限マトリクス)と [ステータス定義](#スタイル登録経路の定義)
 
 ---
 
@@ -46,223 +38,109 @@ flowchart TB
 ## 機能一覧
 | ID | 機能名 | 概要 | 関連UC | 優先度 |
 |---|---|---|---|---|
-| FR-001 | 候補の取り込み | MIT のセット（Tabler）を `candidates/` に展開する | UC-003 | Must |
-| FR-002 | ギャラリーの生成 | 候補をすべて並べた静的 HTML を出力する | UC-003 | Must |
-| FR-003 | 選択の保存 | チェックの保持と `selection.json` のエクスポート | UC-003 | Must |
-| FR-004 | カタログのビルド | 選択済みアイコンの正規化・ID 付与・`catalog.jsonl` 生成 | UC-004 | Must |
-| FR-005 | 説明メタデータの管理 | 説明のたたき台生成と `descriptions.json` の反映 | UC-004 | Must |
-| FR-006 | search_icons | アイコンを探す MCP ツール | UC-001 | Must |
-| FR-007 | get_icon | import 文・SVG を返す MCP ツール | UC-002 | Must |
-| FR-008 | list_categories | カテゴリと件数を返す MCP ツール | UC-001 | Should |
-| FR-009 | MCP サーバーの起動 | `npx -y iconkit mcp` で stdio のサーバーを起動する | UC-005 | Must |
-| FR-010 | SKILL.md の生成 | CLI の使い方を書いたスキル文書を出力する（一覧は載せない） | UC-004 | Should |
-| FR-011 | ライセンス表記 | 出所とライセンスを `THIRD-PARTY-NOTICES.md` に出す | UC-004 | Must |
-| FR-012 | CLI での検索・取得 | MCP を設定できない環境向けに、`iconkit search` と `iconkit get` を提供する | UC-001, UC-002 | Should |
+| FR-001 | Streamable HTTP 起動・認証 | HTTP/MCP 待ち受け、`ICONKIT_TOKEN` 認証、非ローカル無認証起動拒否 | UC-005 | Must |
+| FR-002 | `search_icons`（日本語複合語・タグ検索） | 単語分割＋スコア加算検索。SVG 本体を除きメタデータ返却 | UC-001 | Must |
+| FR-003 | `get_icon`（複数一括 SVG 取得） | 1〜20 件の ID から SVG 本体と詳細メタデータを一括返却 | UC-001 | Must |
+| FR-004 | `register_icon`（登録・更新） | SVG とメタデータの検証・サニタイズ・SQLite 保存（既定上書き禁止） | UC-002 | Must |
+| FR-005 | `list_categories` / `delete_icon` | カテゴリ・タグ集計一覧の取得、および指定 ID の削除 | UC-001, UC-002 | Should |
+| FR-006 | SVG サニタイズ・軽量正規化 | 危険要素・属性の除去、`<svg>`/`viewBox` 検証、`aria-hidden="true"` 付与 | UC-002, UC-004 | Must |
+| FR-007 | Web UI 一覧・検索・プレビュー・コピー | 条件絞込、サイズ・背景明暗切替、SVG ワンクリックコピー | UC-003 | Must |
+| FR-008 | Web UI 単体/複数 D&D 登録・編集・削除 | D&D 一括投入・フォーム登録・メタデータ/SVG 編集・削除 | UC-003, UC-004 | Must |
+| FR-009 | Web UI ログイン認証 | `ICONKIT_TOKEN` 有効時のログイン画面（`SCR-002`）と Cookie 発行 | UC-005 | Must |
 
 ## 機能詳細
-### FR-001：候補の取り込み 〔UC-003〕
-- 概要：Tabler Icons（`@tabler/icons`）を所定の版で取得し、SVG とメタデータ（名前・カテゴリ・タグ・スタイル）を `candidates/tabler/` に展開する。
-- 利用ロール：管理者
-- 入力：
 
-  | 項目 | 型 | 必須 | バリデーション |
-  |---|---|---|---|
-  | set | 列挙 `tabler` | ○ | 既定 `tabler`。v0.1 は 1 種類のみ |
-  | version | 文字列 | × | 省略時は `iconkit.lock.json` の記録値。初回は最新版を取得して記録する |
-
+### FR-001：Streamable HTTP 起動・認証 〔UC-005〕
+- 概要：`Hono` + `@hono/node-server` で HTTP サーバーを起動し、`POST /mcp`（MCP）、`/api/*`（REST）、`/`（Web UI）、`/health` を提供する。
+- 入力：環境変数 `HOST`（既定 `127.0.0.1`）、`PORT`（既定 `3840`）、`ICONKIT_DB_PATH`（既定 `./data/iconkit.db`）、`ICONKIT_TOKEN`（任意）。
 - 処理：
-  1. npm レジストリからパッケージを取得する（`npm pack` 相当）。ネットワークを使うのはここだけ
-  2. `icons/outline/*.svg`、`icons/filled/*.svg`、`icons.json` を展開する
-  3. 取得した版を `iconkit.lock.json` に記録する
-- 出力：`candidates/tabler/`（`.gitignore` 対象）
-- エラー・例外：
+  1. `HOST` がループバック（`127.0.0.1` / `::1` / `localhost`）以外かつ `ICONKIT_TOKEN` が未設定（または空文字）なら即座にエラー終了する（フェイルセーフ）。
+  2. `GET /health` は認証不要で状態と登録件数を返す。
+  3. `ICONKIT_TOKEN` 設定時は、`/mcp` は `Authorization: Bearer <TOKEN>`（タイミングセーフ比較 `crypto.timingSafeEqual`）、`/api/*`（`/api/auth/*` 除く）は Bearer または有効な HttpOnly Cookie を検証する。
+- エラー：認証失敗時は `401 UNAUTHORIZED`（Web 画面 `/` は `/login` へ誘導）。
 
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | ネットワーク不通 | 異常終了 | 取得に失敗した旨と再実行の案内 |
-  | ライセンスが MIT でない | 異常終了（取り込まない） | ライセンスが一致しない旨 |
-
-- ビジネスルール：BR-05 取り込み前にパッケージの `license` を確認し、MIT 以外は取り込まない（D-02）
-
-### FR-002：ギャラリーの生成 〔UC-003〕
-- 概要：候補をすべて 1 枚の HTML に収めた静的なページを `dist/gallery/index.html` に出力する。SCR-001 の表示と操作の仕様は [06_ux_design.md](06_ux_design.md) に従う。
-- 利用ロール：管理者
-- 入力：`candidates/tabler/icons.json` と各 SVG
+### FR-002：`search_icons`（日本語複合語・タグ検索） 〔UC-001〕
+- 概要：日本語複合語・自然文・英語キーワードでアイコンを検索し、SVG 本体を除いて上位件数を返す（[API-001](09_api.md#api-001search_icons)）。
+- 入力：`query`（必須文字列、1〜200 文字）、`category`（任意）、`style`（任意：`outline` | `filled` | `custom`）、`limit`（任意、既定 20、1〜50）。
 - 処理：
-  1. `icons.json` を読み、名前順に並べた一覧をページ内に埋め込む
-  2. SVG は画面外のものを必要時に読み込む方式で配置し、初期表示を軽くする
-  3. 終了時にファイルパスを標準出力へ出す
-- 出力：`dist/gallery/index.html` と `dist/gallery/icons/`
-- エラー・例外：
-
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | 候補が空 | 空の候補一覧を埋め込んだページを出す | ページ内に「`iconkit import` を先に実行」と表示 |
-
-### FR-003：選択の保存 〔UC-003〕
-- 概要：ギャラリー上のチェック状態をブラウザーの localStorage に保持し、「エクスポート」で `selection.json` として書き出す。
-- 利用ロール：管理者
-- 入力：画面上のチェック（アイコン ID とバリアント）
-- 処理：
-  1. チェックのたびに localStorage へ保存する
-  2. エクスポート時、選択を TBL-004 の形式で整形し、ブラウザーにダウンロードさせる
-- 出力：`selection.json`（形式は [08_database.md](08_database.md#tbl-004selectionjson)）
-- エラー・例外：
-
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | 選択が 0 件でエクスポート | 確認ダイアログのあと空の選択を書き出す | 「0 件ですが書き出しますか」 |
-  | localStorage が使えない | 警告を表示し、チェックはページを閉じると消える旨を伝える | — |
-
-### FR-004：カタログのビルド 〔UC-004〕
-- 概要：選択済みのアイコンを正規化し、ID とメタデータを付けてカタログを生成する。
-- 利用ロール：管理者
-- 入力：`curated/selection.json`、`curated/descriptions.json`、`candidates/tabler/`
-- 処理：
-  1. 選択の各名前を候補から探す
-  2. SVG を正規化する：`class` 属性を除き、`<title>` と `aria-label` に説明を入れる。`stroke="currentColor"` は保つ
-  3. ID を `tabler.<名前>` の形で付ける（D-08）
-  4. 説明・使う場面・使わない場面・別名を `descriptions.json` から結合する（FR-005）
-  5. `catalog.jsonl`（TBL-001）と `dist/icons/tabler/<名前>/<バリアント>.svg` を書き出す
-- 出力：`dist/catalog.jsonl`、`dist/icons/`
-- エラー・例外：
-
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | 選択名が候補に無い | 異常終了 | 未解決の名前の一覧と、取り込み元の版 |
-  | SVG の解析に失敗 | 異常終了 | ファイル名と理由 |
-
-### FR-005：説明メタデータの管理 〔UC-004〕
-- 概要：収録アイコンごとの説明・使う場面・使わない場面・別名を `curated/descriptions.json` で管理する。未入力のものは名前とタグからたたき台を作る（D-11）。
-- 利用ロール：管理者
-- 入力：`descriptions.json`（TBL-003）
-- 処理：
-  1. 収録アイコンのうち `descriptions.json` に無い ID を検出する
-  2. 名前・タグ・カテゴリから説明のたたき台を生成し、`descriptions.json` に追記する
-  3. たたき台の ID を「未確認」として標準出力に列挙する
-- 出力：更新された `descriptions.json`、未確認 ID の一覧
-- エラー・例外：
-
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | `descriptions.json` の構文エラー | 異常終了 | 行番号と理由 |
-  | 使う場面が 4 つ以上 | 警告（先頭 3 つを採用） | — |
-
-### FR-006：search_icons（アイコンを探す） 〔UC-001〕
-- 概要：クエリに合うアイコンを、SVG を含めずに一覧で返す。引数とレスポンスは [09_api.md](09_api.md#api-001search_icons)。
-- 利用ロール：AI エージェント
-- 入力：`query`（必須）、`category`（任意）、`limit`（任意、既定 20、上限 50）
-- 処理：
-  1. クエリを空白で分割し、各語を小文字化する
-  2. `category` があれば、そのカテゴリのアイコンに限定する
-  3. 各アイコンについて、各語が次のいずれかに部分一致するか調べる。**すべての語に一致したアイコンだけ**を残す
-  4. 一致した箇所の重みを合計して一致点とし、降順に並べる。同点は名前順
+  1. `query` を小文字化・NFKC 正規化し、空白記号で区切ったあと `Intl.Segmenter('ja', { granularity: 'word' })` で単語分割する。
+  2. 汎用ストップワード（`アイコン`, `icon`, `svg`, `画像`, `ボタン`, `マーク`, `用`, `の` 等）を除去し、空になった場合は分割前の語を残す。
+  3. `category` / `style` 指定があれば事前に絞り込む。
+  4. 各トークンについて下表の重みで一致点を加算し、複数トークン一致時は `1 + 0.5 * (一致トークン数 - 1)` の倍率を掛ける。
 
   | 一致箇所 | 重み |
   |---|---|
-  | 名前が完全一致 | 100 |
-  | 名前の単語に一致（`-` 区切り） | 40 |
-  | 別名に一致 | 30 |
-  | タグに一致 | 20 |
-  | 説明に一致 | 15 |
-  | カテゴリに一致 | 10 |
-  | 使う場面に一致 | 10 |
+  | `id` 完全一致 | 100 |
+  | `id` の単語に一致（`-` 区切り・部分一致） | 45 |
+  | `aliases` に一致 | 35 |
+  | `tags` に一致 | 25 |
+  | `description` に一致 | 15 |
+  | `useWhen` に一致 | 12 |
+  | `category` に一致 | 10 |
 
-  5. 上位 `limit` 件の ID・名前・バリアント・説明・使う場面を返す
-- 出力：アイコンの配列（TBL-001 の一部項目）
-- エラー・例外：
+- 出力：スコア降順・同点時は更新日時降順で上位 `limit` 件（`id`, `style`, `category`, `tags`, `description`, `useWhen`, `sourceType`, `updatedAt`）と `hint`（SVG は `get_icon` で取得する旨、0 件時は絵文字代用禁止と `register_icon` の案内）。
+- ビジネスルール：BR-01 検索レスポンスに `svg` 文字列を含めない。
 
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | `query` が空か空白のみ | エラー `INVALID_ARGUMENT` | — |
-  | `category` が存在しない | エラー `INVALID_ARGUMENT`（存在するカテゴリを添える） | — |
-  | `limit` が範囲外 | 1〜50 に丸める | — |
-  | 0 件 | 空配列と案内文 | `list_categories` か英語名での再検索を勧める |
+### FR-003：`get_icon`（複数一括 SVG 取得） 〔UC-001〕
+- 概要：1〜20 件のアイコン ID からサニタイズ済み SVG 本体と詳細メタデータを一括返却する（[API-002](09_api.md#api-002get_icon)）。
+- 入力：`ids`（必須、`string[]`、1〜20 件）。
+- 処理：重複排除しつつ順序を保って SQLite から取得し、未発見 ID ごとにレーベンシュタイン距離・部分一致による近似 ID 候補（最大 5 件）を添える。
+- エラー：`ids` が空または 20 件超は `INVALID_ARGUMENT`、全件未発見は `isError: true`。
 
-- ビジネスルール：BR-01 レスポンスに SVG 本体と全タグ一覧を含めない（REQ-010）
-
-### FR-007：get_icon（コードと SVG の取得） 〔UC-002〕
-- 概要：ID から、プロジェクトで使うための参照コード、または SVG 本体を返す。引数とレスポンスは [09_api.md](09_api.md#api-002get_icon)。
-- 利用ロール：AI エージェント
-- 入力：`id`（必須）、`variant`（任意、既定 `outline`）、`format`（任意、既定 `react`）
+### FR-004：`register_icon`（登録・更新） 〔UC-002〕
+- 概要：SVG アイコンを検証・サニタイズして新規登録または上書き更新する（[API-003](09_api.md#api-003register_icon)）。
+- 入力：`id`（ケバブケース `^[a-z0-9]+(-[a-z0-9]+)*$`、1〜80 文字）、`svg`（1〜65,536 バイト）、`style`（既定 `custom`）、`category`（必須、1〜40 文字）、`description`（必須、1〜120 文字）、`useWhen`（任意、`string[]` 最大 5 件・各 40 文字以内）、`avoidFor`（任意、120 文字以内）、`aliases`（任意、`string[]` 最大 10 件）、`tags`（任意、`string[]` 最大 20 件）、`source`（任意、160 文字以内）、`overwrite`（任意、既定 `false`）。
 - 処理：
-  1. ID とバリアントからアイコンを探す
-  2. 形式ごとに次を返す
+  1. 既存 `id` があり `overwrite !== true` なら `CONFLICT` を返す。
+  2. FR-006 で SVG をサニタイズ・正規化する。
+  3. トランザクション内で `TBL-001` と `TBL-002` を登録/更新（`sourceType: "mcp"`）する。
 
-  | format | 返すもの |
-  |---|---|
-  | `react` | `import { IconXxx } from "@tabler/icons-react"` の 1 行と、`size`・`stroke`・`color` の指定例 1 行 |
-  | `svg` | 正規化済み SVG 本体 |
-  | `html` | `<img src=".../search.svg" alt="">` の書き方と、SVG の保存先（`node_modules/iconkit/dist/icons/...`）の説明 |
+### FR-005：`list_categories` / `delete_icon` 〔UC-001, UC-002〕
+- `list_categories`（[API-004](09_api.md#api-004list_categories)）：総件数、カテゴリ別件数と代表 ID（最大 5 件）、上位タグ一覧（最大 30 件）を返す。
+- `delete_icon`（[API-005](09_api.md#api-005delete_icon)）：指定 `id` を物理削除する。不在時は `NOT_FOUND`。
 
-  3. あわせて説明・使う場面・使わない場面・ライセンスを返す
-- 出力：形式ごとの文字列とメタデータ
-- エラー・例外：
-
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | ID が存在しない | エラー `NOT_FOUND` | 名前が近い ID を最大 5 件添える |
-  | バリアントが存在しない | エラー `NOT_FOUND` | 存在するバリアントを添える |
-  | `format` が不正 | エラー `INVALID_ARGUMENT` | — |
-
-### FR-008：list_categories（カテゴリの一覧） 〔UC-001〕
-- 概要：カタログに含まれるカテゴリと、各件数・代表的なアイコン ID を返す。詳細は [09_api.md](09_api.md#api-003list_categories)。
-- 利用ロール：AI エージェント
-- 入力：なし
-- 処理：`catalog.jsonl` をカテゴリで集計し、件数の降順に返す。各カテゴリにはアイコン ID を最大 5 件添える
-- 出力：カテゴリの配列
-- エラー・例外：なし
-
-### FR-009：MCP サーバーの起動 〔UC-005〕
-- 概要：`npx -y iconkit mcp` で MCP の stdio サーバーを起動する。`-y` は初回のパッケージ取得で確認を挟まないためのもの。
-- 利用ロール：開発者
-- 入力：コマンドライン引数 `mcp`
+### FR-006：SVG サニタイズ・軽量正規化 〔UC-002, UC-004〕
+- 概要：登録・更新されるすべての SVG に対してサーバー側で安全性と描画互換性を担保する。
 - 処理：
-  1. `dist/catalog.jsonl` をメモリに読み込む
-  2. サーバー名 `iconkit`、バージョンはパッケージ版で、ツール 3 つを登録して待ち受ける
-- 出力：JSON-RPC の stdio 入出力（ログは標準エラー出力のみ）
-- エラー・例外：
+  1. バイト長が 64KB（65,536 バイト）を超える場合は `PAYLOAD_TOO_LARGE` で拒否する。
+  2. 先頭・末尾の XML 宣言/コメントを除き、ルートが単一の `<svg ...>...</svg>` であり `viewBox` 属性（または数値の `width`/`height` から `0 0 w h` を補完可能な状態）を持つことを検証する。
+  3. `<script>`・`<foreignObject>`・`<iframe>`・`<object>`・`<embed>`・`<style>` 内の `@import` / `expression(`、すべての `on*` イベント属性、`javascript:` / `data:text/html` / 外部 URL `http(s)://` を含む `href`・`xlink:href` を除去する。
+  4. ルート `<svg>` に `aria-hidden="true"` が無ければ付与し、余分な改行を圧縮して保存する。
+- エラー：サニタイズ後に有効な描画要素が残らない、または `<svg>` でない場合は `UNSAFE_SVG`。
 
-  | 条件 | 挙動 | メッセージ |
-  |---|---|---|
-  | カタログが無い（開発中など） | 異常終了 | `iconkit build` を案内 |
+### FR-007：Web UI 一覧・検索・プレビュー・コピー 〔UC-003〕
+- 概要：ブラウザからアセット集を閲覧・検索し、SVG をコピーする（`SCR-001`、[API-007](09_api.md#api-007get-apiicons)）。
+- 機能：キーワード検索（150ms デバウンス）、カテゴリ・スタイル・登録経路（`all` / `mcp` / `web`）フィルタ、並び順切替（更新日時降順 / ID 昇順）、サイズ（20 / 24 / 32px）・背景（明 / 暗）切替、1 クリック SVG コピー、`mcp` 登録バッジ表示。
 
-### FR-010：SKILL.md の生成 〔US-006〕
-- 概要：MCP を設定できない環境向けに、CLI（FR-012）の使い方を書いた SKILL.md を出力する。収録アイコンの一覧は載せない。一覧を読み込むと SKILL.md を読むたびに全件分のトークンを使うため、検索と取得は CLI に任せる（REQ-010）。
-- 利用ロール：管理者（生成）、AI エージェント（読む）
-- 入力：`catalog.jsonl`（カテゴリ名と件数の集計に使う）
-- 処理：
-  1. 冒頭に、アイコンは必ず `iconkit search` で探して `iconkit get` で取得すること、無い場合は絵文字や自作 SVG で代用せず「該当なし」と報告すること、を書く（R-01 の対策）
-  2. `search` と `get` の書式（引数・既定値・出力 JSON の読み方）を書く
-  3. カテゴリ名と件数の一覧を書く（API-003 と同じ内容）
-  4. 全体を 1,500 トークン以内に収める
-- 出力：`dist/skill/SKILL.md`（TBL-005）
-- エラー・例外：なし
+### FR-008：Web UI 単体/複数 D&D 登録・編集・削除 〔UC-003, UC-004〕
+- 概要：Web UI から SVG を追加・修正・削除する（`SCR-001`、[API-008〜010](09_api.md#api-008post-apiicons)）。
+- 機能：
+  1. `.svg` ファイルの D&D / ファイル選択による複数一括プレビューと一括登録（ファイル名からケバブケース ID を自動提案し、重複時は UI 上で警告・上書きチェック選択可）。
+  2. SVG 文字列貼付による単体登録。
+  3. 詳細ドロワー/ペインでのメタデータおよび `svg` 本体の編集保存（`PATCH`）、削除確認ダイアログ後の削除（`DELETE`）。
 
-### FR-011：ライセンス表記 〔UC-004〕
-- 概要：収録したアイコンの出所とライセンスを、パッケージ同梱の `THIRD-PARTY-NOTICES.md` に書き出す。
-- 利用ロール：管理者
-- 入力：`iconkit.lock.json`（セット名・版・ライセンス）
-- 処理：セットごとに名前・版・ライセンス・配布元 URL を記載する
-- 出力：`THIRD-PARTY-NOTICES.md`
-- エラー・例外：なし
-
-### FR-012：CLI での検索・取得 〔UC-001, UC-002〕
-- 概要：MCP を設定できない環境で、SKILL.md の案内に従って AI がシェルで呼ぶための `iconkit search` と `iconkit get` を提供する。MCP の API-001 / API-002 と同じカタログを読み、同じ検索・整形を行う。
-- 利用ロール：AI エージェント
-- 入力：`search <語> [--category <名>] [--limit <件数>]`、`get <id> [--variant <名>] [--format <react|svg|html>]`
-- 処理：
-  1. `dist/catalog.jsonl` をメモリに読み込む（FR-009 と同じ）
-  2. `search` は FR-006、`get` は FR-007 と同じ処理を行う
-  3. 結果を MCP と同じ JSON 形式で標準出力に 1 つだけ書く（ログは標準エラー出力）
-- 出力：標準出力の JSON（成功時は API-001 / API-002 のレスポンスと同じ形）
-- エラー・例外：失敗時は API-001 / API-002 と同じエラー形式の JSON を標準出力し、終了コード 1 で終わる
+### FR-009：Web UI ログイン認証 〔UC-005〕
+- 概要：`ICONKIT_TOKEN` 設定時にブラウザセッションを保護する（`SCR-002`、[API-011](09_api.md#api-011post-apiauthlogin--post-apiauthlogout)）。
+- 処理：トークン入力後、`POST /api/auth/login` で検証して `HttpOnly; SameSite=Strict; Path=/`（HTTPS 時は `Secure`）Cookie を発行する。
 
 ## 権限マトリクス
-| 機能 | 管理者（ローカルの利用者） |
-|---|---|
-| FR-001〜FR-005、FR-010、FR-011（作る側） | ○ |
-| FR-006〜FR-008（MCP ツール） | ○ |
-| FR-012（予備の CLI） | ○ |
+| 機能 | 未認証リクエスト | 認証済み（またはローカル無認証）オーナー / AI |
+|---|---|---|
+| `GET /health` | ○ | ○ |
+| `SCR-002` `/login`・`POST /api/auth/login` | ○ | ○ |
+| `POST /mcp`（FR-002〜005） | ×（`401`） | ○ |
+| `GET/POST/PATCH/DELETE /api/icons*`（FR-007, FR-008） | ×（`401`） | ○ |
+| `SCR-001` `/` | `/login` へ誘導（トークン有効時） | ○ |
 
-認証・認可は設けない（NFR-005）。MCP サーバーはローカルの stdio のみで待ち受け、外部からは接続できない。
+## スタイル・登録経路の定義
+| 項目 | 値 | 意味 |
+|---|---|---|
+| `style` | `outline` | 線画ベースのアイコン（`stroke="currentColor"` 等） |
+| `style` | `filled` | 塗りベースのアイコン |
+| `style` | `custom` | 多色・イラスト調・複合スタイルの SVG |
+| `sourceType` | `mcp` | AI エージェントが MCP 経由で登録 |
+| `sourceType` | `web` | オーナーが Web UI から登録 |
+
+## このドキュメントで決まったこと
+- [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md)：読み書き 5 ツール・SVG サニタイズ必須（FR-002〜006）
+- D-18, D-26, D-27：`Intl.Segmenter` 検索、フェイルセーフ認証、64KB・危険要素除去ルール

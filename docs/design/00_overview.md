@@ -1,98 +1,104 @@
 # 00. プロジェクト概要
-- プロジェクト：iconkit ／ 版数：v0.1（2026-12-13） ／ インプット：要件整理の会話（2026-12-13）
+- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：v0.3 方針変更（`ikki-server` 常駐・空から開始する自分専用 SVG アセット集）
 
 > **3行で**
-> 1. AI エージェントに「説明付きのアイコンカタログ」を MCP で渡し、絵文字や自作アイコンを作らせないようにします。
-> 2. 収録するアイコンは、あなたがギャラリーで目で見て選んだものだけです（出所は MIT のセット、最初は Tabler）。
-> 3. v0.1 はアイコンのみ。配色・部品への拡張、HTTP の MCP、認証はやりません。
+> 1. `ikki-server` に常駐する自分専用の SVG アセット集サーバーで、MCP（Streamable HTTP）と同居 Web UI の両方から SVG アイコンを検索・取得・登録できます。
+> 2. 初期データ 0 件の空データベース（SQLite）から始め、フロントエンド開発の中で必要な SVG を貯めて使い回します。
+> 3. v0.3 はアイコン SVG のみに絞り、npm 配布・外部セット自動取込・マルチユーザー・本番 CDN ホスティングはやりません。
 
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
-| R-01 | リスク | AI がカタログを無視して絵文字や自作 SVG を使う | — | カタログ側から「用途に合うものが無ければ絵文字で代用せず、無いと報告する」旨の案内文を SKILL.md とツール説明に入れる（FR-010） | — |
-| R-02 | リスク | Tabler 側の改名・削除で `selection.json` の名前が外れる | — | 取り込み版を固定し、ビルド時に未解決の名前を一覧で出す（FR-004） | — |
-| Q-01 | 未決 | 説明文を日本語だけにするか、英語も併記するか | A: 日本語のみ ／ B: 日本語＋英語 | A（v0.1 の利用者は日本語。英語は `descriptions.json` に `descriptionEn` を足すだけで拡張可能な型にしておく） | TBL-003 |
+| Q-01 | 未決 | Web UI の初期並び順 | A: 更新日時が新しい順 ／ B: 名前順 | A（AI が直前に登録した SVG をすぐ目視確認できるため） | [SCR-001](06_ux_design.md#scr-001アセット一覧管理画面), [API-007](09_api.md#api-007get-apiicons) |
+| Q-02 | トレードオフ | 他 PC からの接続経路 | A: Tailscale 等のプライベート網＋トークン ／ B: リバースプロキシ HTTPS 公開＋トークン | A（自分専用のため外部露出面を最小化できる） | [NFR-005](05_non_functional.md) |
+| R-01 | リスク | AI がアセット集を無視して絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | ツール説明に「先に `search_icons` を呼び、該当がなければユーザー確認のうえ `register_icon` で登録する」旨を明記し、Web UI に登録経路フィルタ（`mcp`）を設ける | [FR-002](04_functional_spec.md#fr-002search_icons日本語複合語タグ検索), [FR-004](04_functional_spec.md#fr-004register_icon登録更新), [API-001](09_api.md#api-001search_icons), [API-003](09_api.md#api-003register_icon) |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | — | サーバー側 SVG サニタイズ（`<script>`・`on*` 等除去）、64KB 上限、厳格な CSP を適用する | [FR-006](04_functional_spec.md#fr-006svg-サニタイズ軽量正規化), [NFR-006](05_non_functional.md) |
 
 ## 全体図
 ```mermaid
 flowchart LR
-  Admin([管理者：あなた]) -->|目で見て選ぶ| G[SCR-001 ギャラリー]
-  G -->|selection.json| B[iconkit ビルド]
-  B --> C[(catalog.jsonl + SVG)]
-  B --> S[SKILL.md]
-  Agent([AI エージェント]) -->|MCP stdio| M[iconkit MCP]
-  M --> C
-  Agent -.->|予備| S
+  Agent([AI エージェント]) -->|POST /mcp<br>検索・取得・登録・削除| Server[iconkit サーバー<br>ikki-server 常駐]
+  Owner([オーナー]) -->|Web UI<br>閲覧・D&D登録・編集・コピー| Server
+  Server <--> DB[(data/iconkit.db<br>SQLite 単一ファイル)]
 ```
-見てほしいところ：左半分が「あなたが選んでカタログを作る」流れ、右半分が「AI がカタログを引く」流れです。両方とも同じ `iconkit` パッケージに入ります。
+見てほしいところ：AI エージェントの MCP（読み書き）とオーナーの Web 管理 UI が同じ `ikki-server` 上の 1 プロセス・1 つの SQLite DB を共有します。
 
 ## 要点
-- [エレベーターピッチ](#エレベーターピッチ)：何を・誰のために
-- [スコープ](#スコープin--out)：v0.1 の境界
-- [用語集](#用語集)：候補・収録・カタログ・バリアント
-- [決定事項ログ](#決定事項ログ)：会話で決めたことと「おすすめで」で決めたこと
-- [トレーサビリティ表](#トレーサビリティ表)：REQ から API まで
+- [エレベーターピッチ](#エレベーターピッチ)：何を・誰のために・どう解決するか
+- [スコープ](#スコープin--out)：v0.3 の境界（In / Out）
+- [用語集](#用語集)：アセット・ID・スタイル・タグ・登録経路・サニタイズ
+- [決定事項ログ](#決定事項ログ)：v0.1〜v0.3 の全決定（D-01〜D-28）
+- [トレーサビリティ表](#トレーサビリティ表)：REQ から API・TBL・SCR まで
 
 ---
 
 ## 詳細
 
 ## エレベーターピッチ
-AI エージェントと一緒に UI を作る開発者のための **iconkit** は、AI が場当たりな絵文字や自作アイコンを使うことで起こる**デザインの劣化とトークンの無駄**を、**説明付きのアイコンカタログを MCP で渡す**ことで解決する、開発支援ツールである。
+複数の案件でフロントエンドを開発する**オーナー（自分）と AI エージェント**のための **iconkit** は、毎回ゼロから SVG を作り直したり絵文字で代用したりして起こる**デザインの劣化とトークン・手間の無駄**を、**`ikki-server` 常駐の検索・登録両対応 SVG アセット集（Streamable HTTP MCP＋Web UI）** で解決する、個人専用アセット管理サーバーである。
 
 ## 背景と目的
-- AI エージェント（Claude Code、Codex、pi、OpenCode など）に UI を作らせると、絵文字をアイコン代わりに使ったり、1 から SVG を生成したりして、見た目が落ち、出力トークンも増える。
-- 使ってよいアイコンを「ID・説明・使う場面」つきで渡しておけば、AI は探して参照するだけになる。SVG を書かせないためトークンも減る。
-- どのアイコンを「使ってよい」にするかは、見た目の判断なので、あなたが目で見て決める。
+- フロントエンド開発のたびに AI エージェントに SVG を作らせると、案件ごとに絵柄や品質がばらつき、生成トークンも毎回消費される。
+- 逆に、既製アイコンセットを数千点まとめて突っ込むと不要な絵柄が増え、結局「本当に使いたい自前・厳選 SVG」が埋もれる。
+- そこで **空の状態から始め**、フロント開発中に「検索して使い回す」「無ければ作って登録し資産にする」サイクルを `ikki-server` 1 箇所で回す。
 
 ## 対象ユーザー（ペルソナ概要）
-- **管理者（あなた）**：収録するアイコンを目で選び、説明文を整える。JavaScript のビルドと MCP の設定ができる。
-- **AI エージェント**：カタログを検索し、選んだアイコンをコードとして書く。利用者は Claude Code / Codex / pi / OpenCode（モデルは問わない）。
-- **開発者**：エージェントに iconkit を登録する。設定ファイルに 1 行足すだけですませたい。
+- **オーナー（あなた）**：`ikki-server` を運用し、Web UI でアセット集を閲覧・コピー・D&D 登録・整理する管理者兼利用者。
+- **AI エージェント**：Claude Code / Codex / pi / OpenCode 等の MCP クライアント。フロントエンド実装時に SVG を検索・一括取得し、新規作成・採用した SVG を登録する。
 
 ## スコープ（In / Out）
-**In（v0.1）**
-- MIT ライセンスのアイコンセット（最初は Tabler Icons）の候補の取り込み
-- 目視で選ぶためのギャラリー画面と、選択結果の保存
-- 選んだアイコンの正規化・ID 付与・メタデータ付与とカタログ生成
-- MCP サーバー（stdio）：検索・取得・カテゴリ一覧の 3 ツール
-- `npx -y iconkit mcp` での起動と、主要エージェントの設定例
-- 予備として、CLI（`iconkit search` / `iconkit get`）の使い方を書いた SKILL.md の生成。収録アイコンの一覧は載せない
+**In（v0.3）**
+- `ikki-server` に 1 プロセスで常駐する Node.js HTTP サーバー（空の SQLite から開始）
+- Streamable HTTP MCP エンドポイント（`POST /mcp`）：`search_icons`・`get_icon`・`register_icon`・`list_categories`・`delete_icon`
+- 同居の Web 管理 UI（`SCR-001` 一覧・検索・明暗/サイズプレビュー・SVG コピー・単体/複数 D&D 登録・編集・削除、`SCR-002` ログイン）
+- サーバー側の自前 SVG サニタイズ・軽量正規化（危険タグ/属性除去・64KB 上限・`aria-hidden="true"` 付与）
+- `ICONKIT_TOKEN` による Bearer Token / Cookie 認証と非ローカル待ち受け時のフェイルセーフ起動制御
 
-**Out（v0.1 ではやらない）**
-- アイコン以外のデザイン素材（配色、タイポグラフィ、ボタンやフォーム部品）
-- HTTP（リモート）の MCP サーバー、ホスティング
-- ユーザー認証、利用ログ、テレメトリ
-- Lucide など MIT 以外のライセンスのセット（ISC は MIT と互換だが、方針として MIT のみに絞る）
+**Out（v0.3 ではやらない）**
+- アイコン以外のデザイン素材（配色・タイポグラフィ・UI コンポーネント：`REQ-012`）
+- npm パッケージ公開・`npx` 配布・CLI 予備・`SKILL.md` 生成（`REQ-013`）
+- 外部アイコンセット（Tabler / Lucide 等）の専用自動取り込み・ビルドパイプライン（`REQ-014`）
+- マルチユーザー・権限分離・OAuth・テレメトリ（`REQ-015`）
+- 本番アプリ向けの公開 CDN ホスティング（`REQ-016`）
 
 ## 用語集
 | 用語 | 英語名（コード上の名前） | 定義 |
 |---|---|---|
-| 候補 | candidate | 取り込み元のセットに含まれるすべてのアイコン。収録前の状態 |
-| 収録 | curated | `selection.json` で選ばれ、カタログに入ったアイコン |
-| セット | set | アイコンの供給元。例: `tabler` |
-| バリアント | variant | 同じアイコンのスタイル違い。Tabler は `outline` と `filled` |
-| アイコン ID | id | `tabler.search` の形。セット名と名前を `.` でつなぐ。バリアントは ID に含めない |
-| 説明メタデータ | description entry | `descriptions.json` の 1 要素。説明・使う場面・使わない場面・別名 |
-| カタログ | catalog | 収録済みアイコンのメタデータ一覧（`catalog.jsonl`）と SVG の総称 |
-| ギャラリー | gallery | 候補をすべて並べて目で選ぶ静的な HTML 画面（SCR-001） |
+| アセット / アイコン | icon | サーバーに保存される 1 点の SVG データと説明メタデータの組 |
+| アイコン ID | id | ケバブケースの一意識別子。例：`search`、`brand-acme`（`^[a-z0-9]+(-[a-z0-9]+)*$`） |
+| スタイル | style | アセットの描画種別。`outline`（線画）・`filled`（塗り）・`custom`（その他・複数色等）の 3 値 |
+| タグ | tags | 検索補助用の自由語リスト。英語・日本語のどちらでも登録可 |
+| 登録経路 | sourceType | 登録元を示す区分。`mcp`（AI 登録）または `web`（Web UI 登録） |
+| 出典メモ | source | アイコンの由来（自作・参考サイト・外部素材のライセンス表記等）を残す任意文字列 |
+| サニタイズ | sanitize | `<script>` や `on*` 属性など XSS 危険要素を除去し、安全な `<svg>` に整える処理 |
 
 ## 決定事項ログ
+
+<details>
+<summary>決定事項一覧（D-01〜D-28）</summary>
+
 | ID | 決定内容 | 決定者 | 理由 | 影響範囲 | ADR |
 |---|---|---|---|---|---|
-| D-01 | ツール本体のライセンスは MIT | ユーザー | 指示による | NFR-008, FR-011 | — |
-| D-02 | アイコンは MIT のセットのみ収録する。最初は Tabler Icons を使う | ユーザー（おすすめを採用） | ライセンスが一通りで、絵柄が揃っている。outline と filled の 2 スタイルを持つ | REQ-001, FR-001 | ADR-005 |
-| D-03 | 収録するアイコンはユーザーがギャラリーで目で見て選ぶ | ユーザー | 見た目の判断を自動化しない | REQ-004, SCR-001 | ADR-004 |
-| D-04 | 配布は MCP（stdio）を主とし、SKILL.md を予備に出す | ユーザー（おすすめを採用） | 主要エージェントの共通インターフェースが MCP。SKILL.md は設定が不要な受け皿 | REQ-005, FR-009, FR-010 | ADR-001 |
-| D-05 | 言語は TypeScript（Node.js） | ユーザー（提案を承認） | MCP SDK が最も成熟、npx 配布が簡単、pi と同じ言語 | 07 全体 | ADR-002 |
-| D-06 | AI には既存パッケージの import 文を返し、SVG は要求時のみ返す | ユーザー（おすすめを採用） | SVG を書かせないことでトークンが最小になる | FR-007, REQ-011 | ADR-003 |
-| D-07 | パッケージ名は `iconkit` | Claude判断（おすすめ） | `designkit` は npm で取得済み（v0.0.5）。`iconkit` は 2026-12-13 時点で空き（`npm view` で確認）。取られていた場合はスコープ付き（`@<org>/iconkit`）に変える（R-03） | FR-009 | — |
-| D-08 | アイコン ID は `セット.名前`、バリアントは ID に含めない | Claude判断（定石） | AI が選ぶ判断は「どの絵か」で、スタイルはプロジェクト全体で揃えるため | TBL-001, API-002 | — |
-| D-09 | 細かい数値（検索上限、説明の長さ、応答時間など）は定石で決める | ユーザー（おすすめを採用） | 往復を減らす。あとから NFR で変えられる | 05 全体 | — |
-| D-10 | 説明文は v0.1 では日本語のみ。型は英語併記に拡張できる形にする | Claude判断（おすすめ） | 利用者が日本語。Q-01 参照 | TBL-003 | — |
-| D-11 | アイコンの説明は、名前とタグをたたき台に生成し、ユーザーが確定させる | Claude判断（定石） | 数百点を手書きする手間を抑えつつ、最終判断は人間が持つ | FR-005 | — |
-| D-12 | データストアはファイルのみ（DB を使わない） | Claude判断（定石） | 数千点規模で、検索はメモリ上で足りる | 08 全体 | — |
-| D-13 | 設計書の置き場所は `docs/design/` | Claude判断（定石） | リポジトリが空で、直近の設計書が無い | — | — |
+| D-01 | ツール本体のライセンスは MIT | ユーザー | 指示による | 01, 05 | — |
+| D-02〜D-04 | （v0.1〜0.2 の Tabler 収録・stdio 主軸・目視選定方針） | ユーザー | v0.3 で D-20〜D-22 により置き換え | 履歴 | [ADR-001](adr/ADR-001-distribute-as-mcp.md), [ADR-004](adr/ADR-004-curated-by-eye.md), [ADR-007](adr/ADR-007-permissive-sets-start-with-tabler.md) |
+| D-05 | 言語は TypeScript、実行環境は Node.js 22.13 以上（`ikki-server` 稼働中 v26.14.0） | ユーザー | 標準の `node:sqlite`・`Intl.Segmenter`・TS 開発を活用するため | 07 全体, NFR-009 | [ADR-002](adr/ADR-002-typescript.md) |
+| D-06〜D-08 | （v0.2 の `reactNames`・`セット.名前` ID・パッケージ名方針） | ユーザー/Claude判断 | v0.3 で SVG ファースト＋読み書き API（D-23）へ置き換え | 履歴 | [ADR-006](adr/ADR-006-react-in-search-svg-on-demand.md) |
+| D-09 | 細かい数値（検索上限、説明文字数、SVG 上限、応答時間など）は定石で決める | ユーザー | 往復を減らし、後から NFR で調整できるようにするため | 05 全体 | — |
+| D-10 | 説明文は日本語中心（英語検索用タグ・別名も同居可） | Claude判断（おすすめ） | 利用者と AI 指示が日本語主体のため | TBL-001 | — |
+| D-11〜D-17 | （v0.2 の開発スクリプト分離・`catalog.jsonl`/`icons.json` ビルド方針） | ユーザー | v0.3 で SQLite 単一ファイル＋常駐サーバー（D-20〜D-24）へ置き換え | 履歴 | [ADR-008](adr/ADR-008-separate-admin-scripts-from-package.md) |
+| D-18 | 検索は `Intl.Segmenter` で日本語単語分割し、ストップワード除去のうえ重み付きスコア加算（複数語一致ボーナス）で順位付けする | ユーザー | `"検索虫眼鏡"` や `"検索 アイコン"` での 0 件を防ぐため | FR-002, API-001 | — |
+| D-19 | （v0.2 の `@tabler/icons-react` バリアント名区別） | ユーザー | v0.3 で汎用 SVG アセット（`style`: `outline` / `filled` / `custom`）へ置き換え | 履歴 | — |
+| D-20 | `ikki-server` に常駐する Streamable HTTP MCP サーバー＋同居 Web UI の 1 プロセス構成にする | ユーザー | 自分専用サーバーにアセットを集約し、参照と登録を一元化するため | REQ-001, 07 全体 | [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md) |
+| D-21 | 外部セットの自動取り込みをやめ、空の状態から始めて AI・Web UI で育てられるアセット集にする | ユーザー | 自前・厳選 SVG だけを貯めて使い回す用途に合わせるため | REQ-011, REQ-014 | [ADR-010](adr/ADR-010-start-empty-grow-asset-library.md) |
+| D-22 | npm 公開・`npx` 配布・CLI 予備・`SKILL.md` 配布は廃止する | ユーザー | 自分専用サーバーから HTTP MCP で使う前提のため | REQ-013 | [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md) |
+| D-23 | MCP は `search_icons`（SVG 除外）＋ `get_icon`（一括取得）に加え、`register_icon`・`delete_icon`・`list_categories` の読み書き 5 ツール構成とする | ユーザー方針の具体化 | トークン節約と、開発中の登録・更新サイクルを両立するため | FR-002〜005, 09 | [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md) |
+| D-24 | 永続ストアに Node 標準 `node:sqlite`（WAL モード、単一ファイル `data/iconkit.db`）を採用する | Claude判断（定石） | 読み書き同時発生の安全性と単一ファイル運用の手軽さを両立するため | 08 全体, NFR-007 | [ADR-012](adr/ADR-012-sqlite-single-file-storage.md) |
+| D-25 | HTTP フレームワークに `Hono` + `@hono/node-server` を採用し、`@modelcontextprotocol/sdk` の `StreamableHTTPServerTransport`（ステートレス）を統合する | Claude判断（おすすめ） | ルーティング・認証ミドルウェア・静的配信・MCP を簡潔に 1 プロセスへ収めるため | 07 全体, NFR-010 | [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md) |
+| D-26 | `ICONKIT_TOKEN` 未設定時は `127.0.0.1` バインドのみ許可し、非ループバックバインド時は起動拒否するフェイルセーフを設ける | Claude判断（定石） | ローカル開発の手軽さと外部公開時の安全性を両立するため | REQ-010, FR-001, NFR-005 | — |
+| D-27 | SVG 登録時は `svgo` を使わず自前サニタイザーで危険要素・属性を除去し、64KB 上限・`viewBox` 必須・`aria-hidden="true"` 既定付与を行う | Claude判断（定石） | 外部依存を増やさず Web UI の XSS と肥大化を防ぐため | FR-006, NFR-006 | [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md) |
+| D-28 | Web UI はビルド不要または最小静的配信のバニラ HTML/CSS/TS とし、厳格な CSP を付与する | Claude判断（定石） | 個人管理画面として軽量・長寿命・安全に保つため | 06 全体, NFR-006 | — |
+
+</details>
 
 ## ID体系
 | 接頭辞 | 対象 | 参照元 |
@@ -103,26 +109,26 @@ AI エージェントと一緒に UI を作る開発者のための **iconkit** 
 | FR-001 | 機能要件 | UC / US |
 | NFR-001 | 非機能要件 | REQ |
 | SCR-001 | 画面 | FR |
-| TBL-001 | データファイル（DB の代わり） | FR |
-| API-001 | MCP ツール | FR / SCR |
+| TBL-001 | テーブル（SQLite） | FR |
+| API-001 | MCP ツール / REST エンドポイント | FR / SCR |
 | ADR-001 | 設計判断の記録 | 任意 |
 | Q-01 / R-01 | 判断してほしいこと | 任意 |
 
 ## トレーサビリティ表
 | REQ | US | UC | FR | SCR | API | TBL |
 |---|---|---|---|---|---|---|
-| REQ-001 カタログ提供 | US-001 | UC-004 | FR-004, FR-011 | — | — | TBL-001, TBL-003 |
-| REQ-002 検索 | US-002 | UC-001 | FR-006 | — | API-001 | TBL-001 |
-| REQ-003 SVG・コード取得 | US-003 | UC-002 | FR-007 | — | API-002 | TBL-002 |
-| REQ-004 目視で選定 | US-004 | UC-003 | FR-001, FR-002, FR-003 | SCR-001 | — | TBL-004 |
-| REQ-005 主要エージェント対応 | US-006 | UC-005 | FR-009 | — | — | — |
-| REQ-006 メタデータ | US-002, US-005 | UC-001, UC-004 | FR-005 | SCR-001 | API-001 | TBL-003 |
-| REQ-007 スキル出力 | US-006 | UC-004, UC-005 | FR-010, FR-012 | — | — | TBL-005 |
-| REQ-008 追加セット | US-004 | UC-003 | FR-001 | — | — | — |
-| REQ-009 カテゴリ把握 | US-002 | UC-001 | FR-008 | — | API-003 | TBL-001 |
-| REQ-010 トークン節約 | US-001 | UC-001 | FR-006 | — | API-001 | — |
-| REQ-011 HTTP MCP（Won't） | — | — | — | — | — | — |
-| REQ-012 アイコン以外（Won't） | — | — | — | — | — | — |
+| REQ-001 常駐サーバー | US-001, US-006 | UC-005 | FR-001 | — | API-006 | — |
+| REQ-002 用途・タグ検索 | US-002 | UC-001 | FR-002 | SCR-001 | API-001, API-007 | TBL-001, TBL-002 |
+| REQ-003 SVG除外検索・一括取得 | US-001, US-003 | UC-001 | FR-002, FR-003 | — | API-001, API-002 | TBL-001, TBL-002 |
+| REQ-004 MCP 登録・更新・削除 | US-004 | UC-002 | FR-004, FR-005 | — | API-003, API-005 | TBL-001, TBL-002 |
+| REQ-005 Web UI 管理・D&D登録 | US-005 | UC-003, UC-004 | FR-007, FR-008 | SCR-001 | API-007〜010 | TBL-001, TBL-002 |
+| REQ-006 HTTP MCP 共通接続 | US-006 | UC-005 | FR-001 | — | API-001〜005 | — |
+| REQ-007 メタデータ管理 | US-002, US-004, US-005 | UC-001〜004 | FR-002, FR-004, FR-007, FR-008 | SCR-001 | API-001, API-003, API-007〜009 | TBL-001, TBL-002 |
+| REQ-008 カテゴリ・タグ把握 | US-002 | UC-001 | FR-005 | SCR-001 | API-004, API-007 | TBL-001, TBL-002 |
+| REQ-009 SVG サニタイズ・正規化 | US-003, US-004, US-005 | UC-002, UC-004 | FR-006 | — | API-003, API-008, API-009 | TBL-001 |
+| REQ-010 認証・フェイルセーフ | US-006 | UC-005 | FR-001, FR-009 | SCR-002 | API-001〜011 | — |
+| REQ-011 空から開始 | US-004, US-005 | UC-002, UC-004 | FR-004, FR-008 | SCR-001 | API-003, API-008 | TBL-001 |
+| REQ-012〜016（Won't） | — | — | — | — | — | — |
 
 ## ドキュメント索引
 | ファイル | 内容 |
@@ -132,10 +138,16 @@ AI エージェントと一緒に UI を作る開発者のための **iconkit** 
 | [03_use_cases.md](03_use_cases.md) | ユースケース |
 | [04_functional_spec.md](04_functional_spec.md) | 機能仕様 |
 | [05_non_functional.md](05_non_functional.md) | 非機能要件 |
-| [06_ux_design.md](06_ux_design.md) | ギャラリー画面の UX 設計 |
+| [06_ux_design.md](06_ux_design.md) | Web 管理 UI の UX 設計 |
 | [07_architecture.md](07_architecture.md) | アーキテクチャ・技術スタック |
-| [08_database.md](08_database.md) | ファイル形式（データモデル） |
-| [09_api.md](09_api.md) | MCP ツール定義 |
-| [10_diagrams.md](10_diagrams.md) | シーケンス図・状態遷移 |
+| [08_database.md](08_database.md) | DB 設計（SQLite） |
+| [09_api.md](09_api.md) | API 設計（MCP ツール + REST） |
+| [10_diagrams.md](10_diagrams.md) | ER 図・シーケンス図・状態遷移図 |
 | [11_tech_spec.md](11_tech_spec.md) | 技術仕様書 |
 | [README.md](README.md) | 読む入口 |
+
+## このドキュメントで決まったこと
+- [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md)：`ikki-server` 常駐の Streamable HTTP MCP＋Web UI 1 プロセス構成（D-20、D-22）
+- [ADR-010](adr/ADR-010-start-empty-grow-asset-library.md)：空から開始し開発の中で育てるアセット集（D-21）
+- [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md)：SVG ファースト＋読み書き 5 ツール構成（D-23、D-27）
+- [ADR-012](adr/ADR-012-sqlite-single-file-storage.md)：`node:sqlite` 単一ファイル永続化（D-24）

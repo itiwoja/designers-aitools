@@ -1,179 +1,153 @@
-# 08. データ設計（ファイル形式）
-- プロジェクト：iconkit ／ 版数：v0.1（2026-12-13） ／ インプット：[04_functional_spec.md](04_functional_spec.md)
+# 08. DB 設計（SQLite）
+- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[04_functional_spec.md](04_functional_spec.md)
 
 > **3行で**
-> 1. データベースは使わず、JSON / JSONL と SVG ファイルで持ちます（D-12）。
-> 2. 中心は `catalog.jsonl`（1 行 1 アイコン）です。MCP はこれだけを読みます。
-> 3. 管理者が手を入れるのは `selection.json`（選択）と `descriptions.json`（説明）の 2 つです。
+> 1. 永続ストアは Node 標準 `node:sqlite`（WAL モード）の単一ファイル `data/iconkit.db` で、初期レコード 0 件から始めます。
+> 2. テーブルは `icons`（`TBL-001`）とタグ検索用の `icon_tags`（`TBL-002`）の 2 つのみで、外部キー連動の物理削除を採用します。
+> 3. 格納するすべての SVG は登録・更新時にサニタイズと `aria-hidden="true"` 付与を通過した安全な文字列に統一します。
 
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
-| Q-01 | 未決 | 説明文の言語 | A: 日本語のみ ／ B: 日本語＋英語 | A（`descriptionEn` は省略可の欄として型に用意しておく） | TBL-003 |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | — | 保存前にサニタイズ（危険要素/属性除去）、64KB 上限、`viewBox` 検証を実施する | [TBL-001](#tbl-001iconsアイコン本体とメタデータ) |
 
 ## 全体図
 ```mermaid
 erDiagram
-  TBL_004_selection ||--o{ TBL_002_candidate : 名前で参照
-  TBL_003_descriptions ||--o{ TBL_001_catalog : IDで参照
-  TBL_002_candidate ||--o{ TBL_001_catalog : 選ばれたものだけ収録
-  TBL_006_lock ||--|| TBL_002_candidate : 取り込み版を固定
-  TBL_001_catalog ||--o{ TBL_005_skill : 一覧を生成
+  TBL_001_icons ||--o{ TBL_002_icon_tags : "1対多 (ON DELETE CASCADE)"
+  TBL_001_icons {
+    text id PK
+    text style
+    text category
+    text description
+    text svg
+    text source_type
+    text updated_at
+  }
+  TBL_002_icon_tags {
+    text icon_id PK,FK
+    text tag PK
+  }
 ```
-見てほしいところ：左の `selection` と `descriptions` が入力、右の `catalog` と `SKILL.md` が成果物です。
+見てほしいところ：タグを正規化テーブル `icon_tags` に分けることで、タグ別件数集計や絞り込みをインデックス経由で高速に処理できます。
 
 ## 要点
-- [TBL-001](#tbl-001catalogjsonl)：MCP が読む唯一のファイル
-- [TBL-003](#tbl-003descriptionsjson)：AI の選択精度を左右する説明
-- [TBL-004](#tbl-004selectionjson)：ギャラリーから書き出す選択
-- [命名規則](#方針)：ID は `tabler.search`、ファイルはケバブケース
+- [方針](#方針)：WAL モード・物理削除・UTC ISO 8601・アプリ側 JSON 検証
+- [TBL-001 icons](#tbl-001iconsアイコン本体とメタデータ)：SVG 本体と用途メタデータ
+- [TBL-002 icon_tags](#tbl-002icon_tagsタグ索引)：複合主キーによる重複排除タグ管理
+- [SVG サニタイズ・正規化規則](#svg-サニタイズ正規化規則)：許可/除去ルール
 
 ---
 
 ## 詳細
 
 ## 方針
-- DB 種別：なし。テキストファイルのみ。文字コードは UTF-8、改行は LF。
-- 命名規則：アイコン名は取り込み元のケバブケース（`brand-github`）。ID は `<セット>.<名前>`。JSON のキーは camelCase。
-- ID 方式：`tabler.search`。名前は取り込み元のものをその使い、付け足さない。
-- バリアント：`outline` / `filled` の 2 値。ID には含めない（D-08）。
-- タイムゾーン：`iconkit.lock.json` の取得日時は ISO 8601（UTC）。
+- DB 種別：SQLite 3（Node.js 標準 `node:sqlite` の `DatabaseSync`）。起動時に `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;` を実行。
+- 削除方針：個人アセット集のため論理削除は設けず物理削除とする（`ON DELETE CASCADE` でタグも同時削除）。
+- 時刻形式：`YYYY-MM-DDTHH:MM:SS.sssZ`（ISO 8601 UTC 文字列）。
+- 配列カラム：`use_when_json` / `aliases_json` は SQLite の TEXT として JSON 配列を保存し、書き込み時に `zod` で型・件数・文字数を検証する。
 
-## ファイル一覧
-| ID | ファイル | 論理名 | 概要 | 関連FR | 管理者編集 |
+## テーブル一覧
+| ID | テーブル名 | 論理名 | 概要 | 関連FR |
+|---|---|---|---|---|
+| TBL-001 | `icons` | アイコン | SVG 本体とスタイル・カテゴリ・説明・由来・更新日時 | FR-002〜008 |
+| TBL-002 | `icon_tags` | アイコンタグ | アイコンに紐づく検索・集計用タグ | FR-002, FR-005, FR-007, FR-008 |
+
+## テーブル定義
+
+### TBL-001：`icons`（アイコン本体とメタデータ）
+アセット集の 1 アイコンを表す中核テーブル。主なカラム：`id`, `style`, `category`, `description`, `svg`, `source_type`, `updated_at`。
+
+<details>
+<summary>TBL-001 icons のカラム定義（11 列）</summary>
+
+| カラム | 型 | NULL | デフォルト | キー | 説明 |
 |---|---|---|---|---|---|
-| TBL-001 | `dist/catalog.jsonl` | カタログ | 収録アイコンの全メタデータ。1 行 1 アイコン | FR-004, FR-006〜008 | ×（ビルドが生成） |
-| TBL-002 | `candidates/tabler/icons.json` | 候補メタデータ | 取り込み元が提供する名前・カテゴリ・タグ・スタイル一覧 | FR-001, FR-002 | × |
-| TBL-003 | `curated/descriptions.json` | 説明メタデータ | ID ごとの説明・使う場面・使わない場面・別名 | FR-005 | ○ |
-| TBL-004 | `curated/selection.json` | 選択 | 収録するアイコン名とバリアントの一覧 | FR-003, FR-004 | ○（エクスポートで置換） |
-| TBL-005 | `dist/skill/SKILL.md` | スキル文書 | CLI（`search` / `get`）の使い方と「無ければ自作せず報告する」旨。全件一覧は置かない | FR-010, FR-012 | × |
-| TBL-006 | `iconkit.lock.json` | 取り込み記録 | セット名・版・ライセンス・取得日時 | FR-001, FR-011 | × |
-
-## ファイル定義
-### TBL-001：catalog.jsonl（カタログ）
-MCP サーバーが起動時に読み込む。各行は次のオブジェクト。
-
-<details>
-<summary>項目定義（11 項目）</summary>
-
-| 項目 | 型 | 必須 | 説明 |
-|---|---|---|---|
-| id | string | ○ | `tabler.search` |
-| set | string | ○ | `tabler` |
-| name | string | ○ | 取り込み元の名前（ケバブケース） |
-| variants | string[] | ○ | 存在するバリアント。例: `["outline","filled"]` |
-| reactName | string | ○ | `@tabler/icons-react` のコンポーネント名。例: `IconSearch` |
-| category | string | ○ | 取り込み元のカテゴリ。例: `System` |
-| tags | string[] | ○ | 取り込み元のタグ（英語）。検索にのみ使い、応答には出さない |
-| description | string | ○ | 日本語の説明。80 文字以内（NFR-003） |
-| useWhen | string[] | ○ | 使う場面。各 30 文字以内、3 件まで |
-| avoidFor | string | × | 使わない場面と代わりに使う ID |
-| aliases | string[] | × | 検索用の別名（日本語を含む） |
-| license | string | ○ | `MIT` |
+| `id` | TEXT | NO | — | PK | ケバブケースの一意識別子（1〜80 文字） |
+| `style` | TEXT | NO | `'custom'` | — | `'outline'` \| `'filled'` \| `'custom'` |
+| `category` | TEXT | NO | — | IDX | カテゴリ名（1〜40 文字、例：`System`） |
+| `description` | TEXT | NO | — | — | 用途と見た目の説明（1〜120 文字） |
+| `use_when_json` | TEXT | NO | `'[]'` | — | 使う場面の配列（最大 5 件・各 40 字以内） |
+| `avoid_for` | TEXT | YES | NULL | — | 使わない場面・代替 ID の注意書き（120 字以内） |
+| `aliases_json` | TEXT | NO | `'[]'` | — | 別名配列（最大 10 件・各 40 字以内） |
+| `svg` | TEXT | NO | — | — | サニタイズ済み `<svg>` 文字列（最大 65,536B） |
+| `source` | TEXT | YES | NULL | — | 出典メモ（160 字以内） |
+| `source_type` | TEXT | NO | `'web'` | IDX | `'mcp'` \| `'web'` |
+| `created_at` | TEXT | NO | — | — | 作成日時（ISO 8601 UTC） |
+| `updated_at` | TEXT | NO | — | IDX | 更新日時（ISO 8601 UTC） |
 
 </details>
 
-- 想定レコード数：300〜800 行（REQ の KPI）。上限 5,000（NFR-004）。
-- 例（1 行）:
+- インデックス：`idx_icons_category(category)`、`idx_icons_updated_at(updated_at DESC)`、`idx_icons_source_type(source_type)`
+- 制約：`CHECK (style IN ('outline', 'filled', 'custom'))`、`CHECK (source_type IN ('mcp', 'web'))`
+- 想定レコード数：初期 0 件 → 運用時 100〜1,000 件（NFR-004 上限目安 5,000 件）
 
-  ```json
-  {"id":"tabler.search","set":"tabler","name":"search","variants":["outline","filled"],"reactName":"IconSearch","category":"System","tags":["find","magnifier"],"description":"虫眼鏡。検索・見つける操作に使う","useWhen":["検索ボタン","検索フィールドの先頭"],"avoidFor":"設定には使わない（tabler.settings）","aliases":["検索","虫眼鏡","探す"],"license":"MIT"}
-  ```
-
-### TBL-002：icons.json（候補メタデータ）
-取り込み元（`@tabler/icons`）が `icons.json` として提供するものをそのまま使う。
+### TBL-002：`icon_tags`（タグ索引）
+検索重み付けとタグ集計に使う正規化テーブル。主なカラム：`icon_id`, `tag`。
 
 <details>
-<summary>項目定義（4 項目）</summary>
+<summary>TBL-002 icon_tags のカラム定義（2 列）</summary>
 
-| 項目 | 型 | 説明 |
-|---|---|---|
-| name | string | キー兼名前（ケバブケース） |
-| category | string | カテゴリ名 |
-| tags | string[] | 英語のキーワード |
-| styles | object | `outline` / `filled` の有無と版 |
+| カラム | 型 | NULL | デフォルト | キー | 説明 |
+|---|---|---|---|---|---|
+| `icon_id` | TEXT | NO | — | PK, FK | `icons(id)` への外部キー（CASCADE 削除） |
+| `tag` | TEXT | NO | — | PK, IDX | 小文字・トリム済みタグ文字列（1〜40 文字） |
 
 </details>
 
-- 想定レコード数：約 5,600（うち filled は約 1,400）。
-- SVG は `icons/outline/<名前>.svg`、`icons/filled/<名前>.svg` に置かれる。
+- インデックス：`idx_icon_tags_tag(tag)`
+- 制約：1 アイコンあたり最大 20 タグまで（アプリ層 `zod` で検証）
 
-### TBL-003：descriptions.json（説明メタデータ）
-管理者が編集する。キーはアイコン ID。
+## DDL
 
 <details>
-<summary>項目定義（5 項目）</summary>
+<summary>SQLite DDL（schema.sql）</summary>
 
-| 項目 | 型 | 必須 | 説明 |
-|---|---|---|---|
-| description | string | ○ | 日本語の説明。80 文字以内 |
-| useWhen | string[] | ○ | 使う場面。3 件まで |
-| avoidFor | string | × | 使わない場面 |
-| aliases | string[] | × | 別名 |
-| descriptionEn | string | × | 英語の説明。v0.1 では未使用（Q-01） |
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS icons (
+  id TEXT PRIMARY KEY,
+  style TEXT NOT NULL CHECK (style IN ('outline', 'filled', 'custom')),
+  category TEXT NOT NULL,
+  description TEXT NOT NULL,
+  use_when_json TEXT NOT NULL DEFAULT '[]',
+  avoid_for TEXT,
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  svg TEXT NOT NULL,
+  source TEXT,
+  source_type TEXT NOT NULL CHECK (source_type IN ('mcp', 'web')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_icons_category ON icons(category);
+CREATE INDEX IF NOT EXISTS idx_icons_updated_at ON icons(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_icons_source_type ON icons(source_type);
+
+CREATE TABLE IF NOT EXISTS icon_tags (
+  icon_id TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  PRIMARY KEY (icon_id, tag),
+  FOREIGN KEY (icon_id) REFERENCES icons(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_icon_tags_tag ON icon_tags(tag);
+```
 
 </details>
 
-- 例:
-
-  ```json
-  {
-    "tabler.search": {
-      "description": "虫眼鏡。検索・見つける操作に使う",
-      "useWhen": ["検索ボタン", "検索フィールドの先頭"],
-      "avoidFor": "設定には使わない（tabler.settings）",
-      "aliases": ["検索", "虫眼鏡", "探す"]
-    }
-  }
-  ```
-
-- ビルド時、`confirmed` フラグは持たせず、未確認の ID は標準出力に列挙するだけとする（FR-005）。
-
-### TBL-004：selection.json（選択）
-ギャラリーのエクスポートが生成し、管理者が `curated/` に置く。
-
-<details>
-<summary>項目定義（3 項目）</summary>
-
-| 項目 | 型 | 説明 |
-|---|---|---|
-| set | string | `tabler` |
-| version | string | エクスポート時の取り込み版（TBL-006 と同じ値） |
-| icons | object | キーは名前、値は選んだバリアントの配列。例: `"search": ["outline","filled"]` |
-
-</details>
-
-- 例:
-
-  ```json
-  { "set": "tabler", "version": "3.58.0", "icons": { "search": ["outline", "filled"], "settings": ["outline"] } }
-  ```
-
-### TBL-005：SKILL.md（スキル文書）
-- 先頭部：アイコンは `iconkit search` → `iconkit get` で探して取得すること、無い場合は自作せず報告する旨（FR-010、R-01）。
-- 中程：`search` と `get` の書式（引数・既定値・出力 JSON の読み方）。
-- 末尾：カテゴリ名と件数の一覧。収録アイコンの全件一覧は置かない。
-
-### TBL-006：iconkit.lock.json（取り込み記録）
-
-<details>
-<summary>項目定義（4 項目）</summary>
-
-| 項目 | 型 | 説明 |
-|---|---|---|
-| set | string | `tabler` |
-| version | string | 取得した版 |
-| license | string | `MIT` |
-| fetchedAt | string | 取得日時（ISO 8601） |
-
-</details>
-
-## SVG ファイルの規則
-- 格納先：`dist/icons/tabler/<名前>/<バリアント>.svg`。
-- 正規化：`class` 属性を除く。`<title>`（名前）と `aria-label`（説明）を入れる。`stroke="currentColor"`・`width="24"`・`viewBox` は保つ。
-- 文字コード UTF-8、末尾改行あり。
+## SVG サニタイズ・正規化規則
+- 拒否条件（`PAYLOAD_TOO_LARGE` / `UNSAFE_SVG`）：UTF-8 バイト長 65,536B 超、単一ルート `<svg>` でない、`viewBox` が無い（数値の `width`/`height` から自動生成できない）、または危険要素除去後に空。
+- 除去対象要素：`<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `<link>`, `<meta>`, `<base>`。
+- 除去対象属性：すべての `on*` イベント属性、`style` 内や `<style>` 内の `@import`・`expression(`・`url(http...)`・`javascript:`、外部 URL や `javascript:` / `data:text/html` を指す `href` / `xlink:href`。
+- 正規化：ルート `<svg>` に `aria-hidden="true"` が無ければ追加し、XML 宣言とコメント・連続空白行を除去して保存する。
 
 ## データ保持・削除ポリシー
-- `candidates/` は `.gitignore` に入れ、`iconkit import` で再現する。
-- `dist/` は npm パッケージに同梱し、リポジトリでは管理しない。
-- `curated/` と `iconkit.lock.json` はリポジトリで管理する。
+- DB ファイル `data/iconkit.db` は `.gitignore` 対象とし、実行環境の永続ディレクトリに配置する。
+- バックアップは稼働中でも `sqlite3 data/iconkit.db "VACUUM INTO 'backup.db'"` で整合性の取れた単一スナップショットを作成できる。
+
+## このドキュメントで決まったこと
+- [ADR-012](adr/ADR-012-sqlite-single-file-storage.md)：`node:sqlite` WAL モード単一ファイル採用（TBL-001, TBL-002）
+- D-27：SVG サニタイズ・正規化規則

@@ -1,156 +1,110 @@
 # 11. 技術仕様書
-- プロジェクト：iconkit ／ 版数：v0.1（2026-12-13） ／ インプット：[01](01_requirements.md)〜[10](10_diagrams.md)
+- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[01](01_requirements.md)〜[10](10_diagrams.md)
 
 > **3行で**
-> 1. iconkit は、管理者が目で選んだアイコンを説明付きのカタログにし、MCP の 3 ツールで AI に渡す npm パッケージです。
-> 2. TypeScript / Node.js 20 で作り、DB もサーバーも持たず、`npx -y iconkit mcp` で起動します。MCP を設定できない環境向けに、同じパッケージの CLI `iconkit search` / `iconkit get` と、その使い方を書いた SKILL.md を同梱します。
-> 3. v0.1 はアイコン（MIT、Tabler）のみ。HTTP の MCP、認証、アイコン以外の素材は対象外です。
+> 1. iconkit は `ikki-server` に 1 プロセス常駐し、Streamable HTTP MCP（`POST /mcp`）と同居 Web UI で SVG アセットを管理する個人用サーバーです。
+> 2. 初期データ 0 件の `node:sqlite`（WAL モード、`data/iconkit.db`）から始め、検索（SVG 除外）・一括取得・登録/更新・削除を提供します。
+> 3. 非ローカル待ち受け時の `ICONKIT_TOKEN` 必須フェイルセーフ、サーバー側 SVG サニタイズ、厳格な CSP を備えます。
 
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | おすすめ | 決まらないと止まるもの | 詳細 |
 |---|---|---|---|---|---|
-| Q-01 | 未決 | 説明文を日本語のみにするか、英語を併記するか | 日本語のみ（型は英語を足せる形） | TBL-003 | [01](01_requirements.md), [08](08_database.md) |
-| Q-02 | 未決 | ギャラリーの初期の並び順 | 名前順 | SCR-001 | [06](06_ux_design.md) |
-| Q-03 | トレードオフ | エージェントごとの登録を README の例で済ませるか、`doctor` コマンドを足すか | README の例のみ | UC-005 | [07](07_architecture.md) |
-| R-01 | リスク | AI がカタログを使わず絵文字・自作 SVG を書く | ツール説明と SKILL.md に「代用せず報告する」旨を入れる | FR-006, FR-010 | [04](04_functional_spec.md) |
-| R-02 | リスク | 取り込み元の改名で選択名が外れる | 取り込み版を固定し、ビルド時に未解決の名前を出す | FR-004 | [04](04_functional_spec.md) |
-| R-03 | リスク | 公開前にパッケージ名 `iconkit` を取られる | 公開までに取得の準備を済ませる。取られていた場合はスコープ付きに変える | FR-009 | [07](07_architecture.md) |
+| Q-01 | 未決 | Web UI の初期並び順 | 更新日時が新しい順 | SCR-001, API-007 | [06](06_ux_design.md), [09](09_api.md) |
+| Q-02 | トレードオフ | 他 PC からの接続経路 | Tailscale 等のプライベート網＋`ICONKIT_TOKEN` | NFR-005 | [05](05_non_functional.md), [07](07_architecture.md) |
+| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認登録する | ツール説明で検索優先・確認後登録を案内し、Web UI に `mcp` フィルタを設ける | FR-002, FR-004 | [04](04_functional_spec.md), [09](09_api.md) |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | 64KB 上限、サニタイズ、厳格な CSP | FR-006, NFR-006 | [05](05_non_functional.md), [08](08_database.md) |
 
 ## 全体図
 ```mermaid
 flowchart LR
-  Admin([管理者]) -->|import / gallery / build| CLI[iconkit CLI]
-  CLI --> D[(dist/ カタログ・SVG・ギャラリー・SKILL)]
-  Agent([AI エージェント]) -->|stdio| MCP[iconkit MCP]
-  D --> MCP
-  D -->|npx 公開| Npm[(npm)]
-  Npm -->|npx -y iconkit mcp| MCP
+  Agent([AI エージェント]) -->|POST /mcp| Server[iconkit サーバー<br>Hono + MCP SDK]
+  Owner([オーナー]) -->|Web UI| Server
+  Server <--> DB[(data/iconkit.db<br>node:sqlite WAL)]
 ```
-見てほしいところ：左から右へ「作って、公開して、使う」の一方向です。
+見てほしいところ：`ikki-server` 上の 1 プロセスと単一 SQLite ファイルだけで、複数 PC・複数エージェントからの参照と Web 管理が完結します。
 
 ## 要点
-- [1. 概要](#1-概要目的スコープ対象読者)：目的と読者
-- [2. システム全体像](#2-システム全体像)：技術スタックの要約
-- [5. インターフェース](#5-インターフェース)：MCP の 3 ツール
-- [10. 環境・設定](#10-環境設定)：環境変数なし、コマンド 4 種
-- [13. 未決事項](#13-未決事項claude判断おまかせで決めた項目)：Q と Claude 判断の一覧
+- [2. システム全体像](#2-システム全体像アーキテクチャ図技術スタック要約)：Node 22.13+・`Hono`・`node:sqlite`・`Intl.Segmenter`
+- [5. インターフェース](#5-インターフェースapi一覧外部連携)：MCP 5 ツール＋Web UI 用 REST 6 API
+- [8. セキュリティ設計](#8-セキュリティ設計認証認可入力検証秘密情報管理)：フェイルセーフ認証・SVG サニタイズ・CSP
+- [10. 環境・設定](#10-環境設定環境変数一覧各エージェント接続例)：環境変数と各エージェントの HTTP MCP 設定例
 
 ---
 
 ## 詳細
 
 ## 1. 概要（目的・スコープ・対象読者）
-- 目的：AI エージェントが UI を作るとき、絵文字や自作 SVG を使わず、説明付きのカタログからアイコンを選んで import 文だけで参照できるようにする。
-- スコープ：アイコンの取り込み、目視での選定、カタログ生成、MCP での提供、SKILL.md の生成。
-- 対象読者：実装する開発者（1 名）、カタログを管理する管理者。
+- 目的：フロントエンド開発時に AI エージェントやオーナーが SVG アイコンを検索・一括取得・登録・整理できる個人用アセット集サーバーを提供する。
+- スコープ：Streamable HTTP MCP サーバー、Web 管理 UI、SVG サニタイザー、SQLite 永続化。npm 公開・CLI/SKILL.md 配布・外部アイコンセット自動取込・マルチユーザー・CDN 配信は対象外。
+- 対象読者：実装・運用を行うオーナー（1 名）。
 
 ## 2. システム全体像（アーキテクチャ図・技術スタック要約）
-- 構成：1 パッケージ内の CLI（`import` / `gallery` / `build` / `mcp`）と、ブラウザーで動くギャラリー。
-- 技術：TypeScript、Node.js 20 以上、`@modelcontextprotocol/sdk`、zod、svgo、tsup、vitest。フレームワークなし、DB なし。
-- 詳細：[07_architecture.md](07_architecture.md)。
+- 構成：`Hono` + `@hono/node-server` 上に `@modelcontextprotocol/sdk`（`StreamableHTTPServerTransport`）と REST API・静的 Web UI を統合した 1 プロセス常駐構成（`systemd` 管理）。
+- 技術：TypeScript、Node.js 22.13+（稼働環境 v26.14.0）、`node:sqlite`（WAL）、`zod`、`Intl.Segmenter`、バニラ HTML/CSS/TS、`vitest`。詳細：[07_architecture.md](07_architecture.md)。
 
 ## 3. 機能概要（FR一覧と優先度）
-| FR | 機能 | 優先度 |
-|---|---|---|
-| FR-001 | 候補の取り込み（Tabler、MIT 確認つき） | Must |
-| FR-002 | ギャラリーの生成 | Must |
-| FR-003 | 選択の保存とエクスポート | Must |
-| FR-004 | カタログのビルド（正規化・ID 付与） | Must |
-| FR-005 | 説明メタデータの管理 | Must |
-| FR-006 | `search_icons` | Must |
-| FR-007 | `get_icon` | Must |
-| FR-008 | `list_categories` | Should |
-| FR-009 | MCP サーバーの起動 | Must |
-| FR-010 | SKILL.md の生成 | Should |
-| FR-011 | ライセンス表記 | Must |
-| FR-012 | CLI での検索・取得（`search` / `get`） | Should |
-
-詳細：[04_functional_spec.md](04_functional_spec.md#機能一覧)。
+- 基盤・保護：`FR-001` HTTP/MCP 起動・認証（Must）、`FR-006` SVG サニタイズ（Must）、`FR-009` Web ログイン（Must）。
+- MCP ツール：`FR-002` `search_icons`（Must）、`FR-003` `get_icon` 一括取得（Must）、`FR-004` `register_icon`（Must）、`FR-005` `list_categories` / `delete_icon`（Should）。
+- Web UI：`FR-007` 一覧・検索・プレビュー・コピー（Must）、`FR-008` D&D 一括登録・編集・削除（Must）。詳細：[04_functional_spec.md](04_functional_spec.md)。
 
 ## 4. データモデル（ER図・主要テーブル要約）
-- ファイルのみ。入力は `selection.json`（TBL-004）と `descriptions.json`（TBL-003）、成果物は `catalog.jsonl`（TBL-001）と SVG。
-- アイコン ID は `tabler.search`。バリアントは ID に含めない。
-- 詳細：[08_database.md](08_database.md)。
+- `TBL-001` `icons`：SVG 本体・`style`（`outline`/`filled`/`custom`）・`category`・`description`・`use_when_json`・`avoid_for`・`aliases_json`・`source`・`source_type`（`mcp`/`web`）・日時。
+- `TBL-002` `icon_tags`：`icon_id`（CASCADE 削除）と `tag` の複合主キー正規化テーブル。詳細：[08_database.md](08_database.md)。
 
 ## 5. インターフェース（API一覧・外部連携）
-| API | ツール | 役割 |
-|---|---|---|
-| API-001 | `search_icons` | 用途の語で探す。SVG なし、既定 20 件 |
-| API-002 | `get_icon` | `react` / `svg` / `html` の形式で取得 |
-| API-003 | `list_categories` | カテゴリと件数 |
-
-- トランスポートは stdio のみ。外部連携は npm レジストリ（ビルド時のみ）。
-- 詳細：[09_api.md](09_api.md)。
+- MCP（`POST /mcp`）：`API-001 search_icons`、`API-002 get_icon`、`API-003 register_icon`、`API-004 list_categories`、`API-005 delete_icon`。
+- REST：`API-006 GET /health`、`API-007 GET /api/icons`、`API-008 POST /api/icons`（単体/複数一括）、`API-009 PATCH /api/icons/:id`、`API-010 DELETE /api/icons/:id`、`API-011 POST /api/auth/login|logout`。詳細：[09_api.md](09_api.md)。
 
 ## 6. 画面構成（画面遷移図・画面一覧）
-- 画面は SCR-001 ギャラリーのみ。遷移なし。
-- 詳細：[06_ux_design.md](06_ux_design.md)。
+- `SCR-001` アセット一覧・管理画面（`/`）：検索・フィルタ・サイズ/明暗切替・1 クリックコピー・D&D 一括登録・右ペイン編集/削除。
+- `SCR-002` ログイン画面（`/login`）：`ICONKIT_TOKEN` 有効時の Cookie 認証。詳細：[06_ux_design.md](06_ux_design.md)。
 
 ## 7. 非機能要件への対応方針（NFRごとの実現手段）
-| NFR | 手段 |
-|---|---|
-| 起動 1 秒以内・応答 50ms 以内 | JSONL を一括読み込みし、メモリ上で部分一致検索 |
-| 検索 1 回 1,500 トークン以内 | SVG・全タグを応答から除く。説明 80 文字・使う場面 3 件までをビルド時に検証 |
-| オフライン動作 | カタログをパッケージに同梱 |
-| ライセンス | 本体 MIT、アイコンは MIT のみ、`THIRD-PARTY-NOTICES.md` 同梱 |
+- 起動 1 秒・p95 50ms 以内・5,000 件対応：`node:sqlite` WAL モードとインデックス、軽量 Hono ルーティング。
+- 検索 1,500 トークン以内：`search_icons` から `svg` を除外し、`get_icon(ids)` で一括返却。詳細：[05_non_functional.md](05_non_functional.md)。
 
-詳細：[05_non_functional.md](05_non_functional.md#nfr-とアーキテクチャの対応)。
-
-## 8. セキュリティ設計（認証・認可・入力検証・秘密情報管理・個人情報）
-- 認証・認可：なし。stdio のみで待ち受け、ポートを開かない。
-- 入力検証：ツール引数は zod で検証し、不正値は `INVALID_ARGUMENT`。
-- 秘密情報・個人情報：扱わない。テレメトリも無し。
+## 8. セキュリティ設計（認証・認可・入力検証・秘密情報管理）
+- 待ち受け制御：`ICONKIT_TOKEN` 未設定は `127.0.0.1` / `::1` のみ許可し、非ループバック時は起動拒否。
+- 認証・制限：タイミングセーフ比較（`crypto.timingSafeEqual`）、`HttpOnly; SameSite=Strict` Cookie、ログイン 1 分 10 回超で 429。
+- SVG 保護：64KB 上限、`<script>`・`<foreignObject>`・`on*`・危険 URI 除去、Web UI への厳格な CSP 送出。個人情報は扱わない。
 
 ## 9. エラーハンドリング・ログ・監視
-- MCP のエラーは tool result の `isError` と共通 JSON（`code` / `message` / `suggestions`）で返す。
-- CLI のエラーは標準エラー出力に理由を出し、非 0 で終了する。ビルドの未解決名・未確認 ID は標準出力に一覧で出す。
-- ログは標準エラー出力のみ。監視は行わない。
+- 共通エラー JSON（`INVALID_ARGUMENT`, `UNAUTHORIZED`, `NOT_FOUND`, `CONFLICT`, `PAYLOAD_TOO_LARGE`, `UNSAFE_SVG`）。
+- 標準出力/エラー出力へ構造化ログ（トークン値は非出力）を出し、`systemd`（`journald`）で監視・自動再起動する。
 
-## 10. 環境・設定（環境変数一覧・環境差分）
-- 環境変数：なし。
-- コマンド:
+## 10. 環境・設定（環境変数一覧・各エージェント接続例）
+| 環境変数 | 必須 | 既定値 | 用途 |
+|---|---|---|---|
+| `HOST` | × | `127.0.0.1` | 待ち受けホスト（ループバック以外は `ICONKIT_TOKEN` 必須） |
+| `PORT` | × | `3840` | 待ち受けポート |
+| `ICONKIT_DB_PATH` | × | `./data/iconkit.db` | SQLite ファイルパス |
+| `ICONKIT_TOKEN` | 条件付 | なし | Bearer Token / Web ログイントークン |
 
-  | コマンド | 役割 | 主な出力 |
-  |---|---|---|
-  | `iconkit import` | 候補の取得・展開 | `candidates/tabler/`、`iconkit.lock.json` |
-  | `iconkit gallery` | ギャラリーの生成 | `dist/gallery/index.html` |
-  | `iconkit build` | カタログ・SKILL.md・NOTICES の生成 | `dist/catalog.jsonl`、`dist/icons/`、`dist/skill/`、`THIRD-PARTY-NOTICES.md` |
-  | `iconkit mcp` | MCP サーバーの起動 | stdio の JSON-RPC |
-  | `iconkit search <語>` | 予備の検索。API-001 と同じ処理・同じ JSON | 標準出力の JSON |
-  | `iconkit get <id>` | 予備の取得。API-002 と同じ処理・同じ JSON | 標準出力の JSON |
+<details>
+<summary>主要エージェントの Streamable HTTP MCP 接続設定例</summary>
 
-- エージェントの設定例（`npx -y iconkit mcp` を登録する）。README に同じ内容を載せる。頻繁に使う場合は `npm i -g iconkit` で入れ、`command` を `iconkit` にすることも案内する。
+| エージェント | 設定先 | 記述例（ローカル `127.0.0.1` / トークンあり時は `headers` 追加） |
+|---|---|---|
+| Claude Code | `.mcp.json` | `"iconkit": { "type": "http", "url": "http://127.0.0.1:3840/mcp" }` |
+| Codex | `~/.codex/config.toml` | `[mcp_servers.iconkit]` に `url = "http://127.0.0.1:3840/mcp"`（認証時は `bearer_token_env_var = "ICONKIT_TOKEN"`） |
+| pi | `~/.pi/agent/mcp.json` | `"iconkit": { "url": "http://127.0.0.1:3840/mcp" }` |
+| OpenCode | `opencode.json` の `mcp` | `"iconkit": { "type": "remote", "url": "http://127.0.0.1:3840/mcp" }` |
 
-  | エージェント | 設定先 | 記述 |
-  |---|---|---|
-  | Claude Code | `.mcp.json` または `claude mcp add` | `"iconkit": { "command": "npx", "args": ["-y", "iconkit", "mcp"] }` |
-  | Codex | `~/.codex/config.toml` | `[mcp_servers.iconkit]` に `command = "npx"`、`args = ["-y", "iconkit", "mcp"]` |
-  | pi | `~/.pi/agent/mcp.json` | `"iconkit": { "command": "npx", "args": ["-y", "iconkit", "mcp"] }` |
-  | OpenCode | `opencode.json` の `mcp` | `"iconkit": { "type": "local", "command": ["npx", "-y", "iconkit", "mcp"] }` |
+</details>
 
-  記述形式は各エージェントの版によって変わる可能性があるため、実装時に最新の公式文書で確認する。
-
-## 11. テスト方針（テストレベルと観点のみ）
-- 単体テスト（vitest）: 一致点の計算と並び順、クエリ分割、SVG 正規化、ID の生成、説明の文字数検証。
-- 結合テスト: MCP SDK のクライアントで stdio 接続し、3 ツールの成功・エラーを確認する。
-- ビルドの確認: `selection.json` に不正な名前を入れてビルドが失敗すること、未確認 ID が列挙されること。
-- ギャラリーの確認: 主要ブラウザーで選択の保持とエクスポートを手動で確かめる。
+## 11. テスト方針
+- 単体テスト（`vitest`）：`Intl.Segmenter` 日本語複合語検索・ストップワード・スコア順、SVG サニタイザー（XSS 除去・64KB 超過・`viewBox` 補完・`aria-hidden` 付与）、認証フェイルセーフ。
+- 結合テスト：Hono + MCP SDK クライアントでの Streamable HTTP 接続（検索→一括取得→登録→`CONFLICT`→上書き→削除）、Web REST（D&D 一括・Cookie 認証・429 レート制限）。
 
 ## 12. リスクと対策
-| # | リスク | 対策 | 参照 |
-|---|---|---|---|
-| R-01 | AI がカタログを使わず絵文字・自作 SVG を書く | ツール説明と SKILL.md に「代用せず報告する」旨を明記 | FR-006, FR-010 |
-| R-02 | 取り込み元の改名で選択名が外れる | 取り込み版を固定し、ビルド時に未解決の名前を出す | FR-004, BR-04 |
-| R-03 | 公開前にパッケージ名を取られる | 取得の準備を早めに済ませる。取られていた場合はスコープ付きに変える | D-07 |
+- R-01（AI の絵文字代用・無確認登録）と R-02（不正 SVG XSS）は冒頭の表および [04_functional_spec.md](04_functional_spec.md) のとおり対策する。
 
 ## 13. 未決事項・Claude判断（おまかせ）で決めた項目
-- 未決：Q-01（説明文の言語）、Q-02（ギャラリーの並び順）、Q-03（登録補助コマンドの有無）。
-- Claude 判断：D-07（パッケージ名 `iconkit`）、D-08（ID の形）、D-10（説明は日本語のみ）、D-11（説明はたたき台から確定）、D-12（DB を使わない）、D-13（設計書の置き場所）。一覧は [00_overview.md の決定事項ログ](00_overview.md#決定事項ログ)。
-- 数値（NFR の目標値、検索の上限、説明の長さ）は D-09 により定石で決めた。
+- 未決・トレードオフ：`Q-01`（Web UI 初期並び順）、`Q-02`（他 PC からの接続経路）。
+- Claude 判断・定石（`D-10`, `D-24`〜`D-28` 等）：[00_overview.md の決定事項ログ](00_overview.md#決定事項ログ) に集約。
 
 ## 14. 参照ドキュメント
-- [00_overview.md](00_overview.md)（用語・決定事項・トレーサビリティ）
-- [01_requirements.md](01_requirements.md) / [02_user_stories.md](02_user_stories.md) / [03_use_cases.md](03_use_cases.md)
+- [00_overview.md](00_overview.md) / [01_requirements.md](01_requirements.md) / [02_user_stories.md](02_user_stories.md) / [03_use_cases.md](03_use_cases.md)
 - [04_functional_spec.md](04_functional_spec.md) / [05_non_functional.md](05_non_functional.md) / [06_ux_design.md](06_ux_design.md)
 - [07_architecture.md](07_architecture.md) / [08_database.md](08_database.md) / [09_api.md](09_api.md) / [10_diagrams.md](10_diagrams.md)
-- [adr/](adr/)（ADR-001〜005）
+- [adr/](adr/)（ADR-001〜012） / [changes/](changes/)
