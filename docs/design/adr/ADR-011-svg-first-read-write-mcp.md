@@ -1,5 +1,5 @@
 # ADR-011：検索は SVG なし、取得は一括、登録・更新・削除も MCP で提供する
-- 状態：承認（[ADR-006](ADR-006-react-in-search-svg-on-demand.md) を置き換え） ／ 日付：2026-12-14 ／ 決定者：ユーザー（方針に基づく具体化）
+- 状態：承認（[ADR-006](ADR-006-react-in-search-svg-on-demand.md) を置き換え。サニタイズ方式は [ADR-013](ADR-013-allowlist-svg-sanitizer.md) で更新） ／ 日付：2026-12-14 ／ 決定者：ユーザー（方針に基づく具体化）
 - 影響する ID：REQ-002, REQ-003, REQ-004, REQ-009, FR-002〜006, API-001〜005
 
 ## 状況

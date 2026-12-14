@@ -1,5 +1,5 @@
 # 00. プロジェクト概要
-- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：v0.3 方針変更（`ikki-server` 常駐・空から開始する自分専用 SVG アセット集）
+- プロジェクト：iconkit ／ 版数：v0.4（2026-12-14） ／ インプット：v0.3 方針変更（`ikki-server` 常駐・空から開始する自分専用 SVG アセット集）
 
 > **3行で**
 > 1. `ikki-server` に常駐する自分専用の SVG アセット集サーバーで、MCP（Streamable HTTP）と同居 Web UI の両方から SVG アイコンを検索・取得・登録できます。
@@ -9,10 +9,8 @@
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
-| Q-01 | 未決 | Web UI の初期並び順 | A: 更新日時が新しい順 ／ B: 名前順 | A（AI が直前に登録した SVG をすぐ目視確認できるため） | [SCR-001](06_ux_design.md#scr-001アセット一覧管理画面), [API-007](09_api.md#api-007get-apiicons) |
-| Q-02 | トレードオフ | 他 PC からの接続経路 | A: Tailscale 等のプライベート網＋トークン ／ B: リバースプロキシ HTTPS 公開＋トークン | A（自分専用のため外部露出面を最小化できる） | [NFR-005](05_non_functional.md) |
-| R-01 | リスク | AI がアセット集を無視して絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | ツール説明に「先に `search_icons` を呼び、該当がなければユーザー確認のうえ `register_icon` で登録する」旨を明記し、Web UI に登録経路フィルタ（`mcp`）を設ける | [FR-002](04_functional_spec.md#fr-002search_icons日本語複合語タグ検索), [FR-004](04_functional_spec.md#fr-004register_icon登録更新), [API-001](09_api.md#api-001search_icons), [API-003](09_api.md#api-003register_icon) |
-| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | — | サーバー側 SVG サニタイズ（`<script>`・`on*` 等除去）、64KB 上限、厳格な CSP を適用する | [FR-006](04_functional_spec.md#fr-006svg-サニタイズ軽量正規化), [NFR-006](05_non_functional.md) |
+| R-01 | リスク | AI がアセット集を無視して絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | ツール説明に「先に `search_icons` を呼び、該当がなければユーザー確認のうえ `register_icon` で登録する」旨を明記し、AI 作成・上書き分は `needsReview` で Web UI の「要確認」に溜める | [FR-002](04_functional_spec.md#fr-002search_icons日本語複合語タグ検索), [FR-004](04_functional_spec.md#fr-004register_icon登録上書き), [API-001](09_api.md#api-001search_icons), [API-003](09_api.md#api-003register_icon) |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS、スタイル・ID 衝突、DB 肥大化 | — | 構文木＋許可リスト方式のサニタイズ（[ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md)）、64KB 上限、厳格な CSP を適用する | [FR-006](04_functional_spec.md#fr-006svg-サニタイズ正規化), [NFR-006](05_non_functional.md) |
 
 ## 全体図
 ```mermaid
@@ -27,7 +25,7 @@ flowchart LR
 - [エレベーターピッチ](#エレベーターピッチ)：何を・誰のために・どう解決するか
 - [スコープ](#スコープin--out)：v0.3 の境界（In / Out）
 - [用語集](#用語集)：アセット・ID・スタイル・タグ・登録経路・サニタイズ
-- [決定事項ログ](#決定事項ログ)：v0.1〜v0.3 の全決定（D-01〜D-28）
+- [決定事項ログ](#決定事項ログ)：v0.1〜v0.4 の全決定（D-01〜D-50）
 - [トレーサビリティ表](#トレーサビリティ表)：REQ から API・TBL・SCR まで
 
 ---
@@ -51,8 +49,9 @@ flowchart LR
 - `ikki-server` に 1 プロセスで常駐する Node.js HTTP サーバー（空の SQLite から開始）
 - Streamable HTTP MCP エンドポイント（`POST /mcp`）：`search_icons`・`get_icon`・`register_icon`・`list_categories`・`delete_icon`
 - 同居の Web 管理 UI（`SCR-001` 一覧・検索・明暗/サイズプレビュー・SVG コピー・単体/複数 D&D 登録・編集・削除、`SCR-002` ログイン）
-- サーバー側の自前 SVG サニタイズ・軽量正規化（危険タグ/属性除去・64KB 上限・`aria-hidden="true"` 付与）
-- `ICONKIT_TOKEN` による Bearer Token / Cookie 認証と非ローカル待ち受け時のフェイルセーフ起動制御
+- サーバー側の SVG サニタイズ・正規化（構文木＋許可リスト・内部 ID 付け替え・64KB 上限・`aria-hidden="true"` 付与）
+- `ICONKIT_TOKEN` による Bearer Token / Cookie 認証、非ローカル待ち受け時のフェイルセーフ起動制御、Host / Origin 検証
+- AI 作成・上書き分の「要確認」管理、楽観ロック、自動バックアップ
 
 **Out（v0.3 ではやらない）**
 - アイコン以外のデザイン素材（配色・タイポグラフィ・UI コンポーネント：`REQ-012`）
@@ -68,14 +67,16 @@ flowchart LR
 | アイコン ID | id | ケバブケースの一意識別子。例：`search`、`brand-acme`（`^[a-z0-9]+(-[a-z0-9]+)*$`） |
 | スタイル | style | アセットの描画種別。`outline`（線画）・`filled`（塗り）・`custom`（その他・複数色等）の 3 値 |
 | タグ | tags | 検索補助用の自由語リスト。英語・日本語のどちらでも登録可 |
-| 登録経路 | sourceType | 登録元を示す区分。`mcp`（AI 登録）または `web`（Web UI 登録） |
+| 作成経路 | sourceType | 作成元を示す区分。`mcp`（AI 作成）または `web`（Web UI 作成）。作成後は変わらない |
+| 要確認 | needsReview | AI が作成・上書きし、オーナーがまだ Web UI で確認していない状態 |
 | 出典メモ | source | アイコンの由来（自作・参考サイト・外部素材のライセンス表記等）を残す任意文字列 |
-| サニタイズ | sanitize | `<script>` や `on*` 属性など XSS 危険要素を除去し、安全な `<svg>` に整える処理 |
+| サニタイズ | sanitize | SVG を構文木にし、許可リストにある要素・属性だけを残して安全な `<svg>` に整える処理 |
+| 楽観ロック | expectedUpdatedAt | 更新時に「読み込んだ時点の `updatedAt`」を送り、他で更新されていたら `STALE_WRITE` で拒否する仕組み |
 
 ## 決定事項ログ
 
 <details>
-<summary>決定事項一覧（D-01〜D-28）</summary>
+<summary>決定事項一覧（D-01〜D-50）</summary>
 
 | ID | 決定内容 | 決定者 | 理由 | 影響範囲 | ADR |
 |---|---|---|---|---|---|
@@ -95,8 +96,30 @@ flowchart LR
 | D-24 | 永続ストアに Node 標準 `node:sqlite`（WAL モード、単一ファイル `data/iconkit.db`）を採用する | Claude判断（定石） | 読み書き同時発生の安全性と単一ファイル運用の手軽さを両立するため | 08 全体, NFR-007 | [ADR-012](adr/ADR-012-sqlite-single-file-storage.md) |
 | D-25 | HTTP フレームワークに `Hono` + `@hono/node-server` を採用し、`@modelcontextprotocol/sdk` の `StreamableHTTPServerTransport`（ステートレス）を統合する | Claude判断（おすすめ） | ルーティング・認証ミドルウェア・静的配信・MCP を簡潔に 1 プロセスへ収めるため | 07 全体, NFR-010 | [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md) |
 | D-26 | `ICONKIT_TOKEN` 未設定時は `127.0.0.1` バインドのみ許可し、非ループバックバインド時は起動拒否するフェイルセーフを設ける | Claude判断（定石） | ローカル開発の手軽さと外部公開時の安全性を両立するため | REQ-010, FR-001, NFR-005 | — |
-| D-27 | SVG 登録時は `svgo` を使わず自前サニタイザーで危険要素・属性を除去し、64KB 上限・`viewBox` 必須・`aria-hidden="true"` 既定付与を行う | Claude判断（定石） | 外部依存を増やさず Web UI の XSS と肥大化を防ぐため | FR-006, NFR-006 | [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md) |
+| D-27 | SVG 登録時は 64KB 上限・`viewBox` 必須・`aria-hidden="true"` 既定付与を行う（危険要素の除去方式は D-30 で拒否リストから許可リストへ置き換え） | Claude判断（定石） | Web UI の XSS と肥大化を防ぐため | FR-006, NFR-006 | [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md), [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) |
 | D-28 | Web UI はビルド不要または最小静的配信のバニラ HTML/CSS/TS とし、厳格な CSP を付与する | Claude判断（定石） | 個人管理画面として軽量・長寿命・安全に保つため | 06 全体, NFR-006 | — |
+| D-29 | Web UI の既定並び順は更新日時が新しい順（`q` 入力中は関連度順）とする（Q-01 を解決） | Claude判断（おすすめ採用） | AI が登録した直後の SVG をすぐ確認でき、並び替えはいつでも切り替えられるため | SCR-001, API-007 | — |
+| D-30 | SVG サニタイズは `htmlparser2` で構文木にして許可リストの要素・属性だけを残す方式にする | Claude判断（定石） | 拒否リストは列挙漏れがそのまま XSS になるため | FR-006, NFR-006 | [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) |
+| D-31 | `<style>` 要素を含む SVG は拒否し（`UNSAFE_SVG` / `style_element`）、`style` 属性は許可プロパティのみ残す | Claude判断（定石） | インライン表示時にページ全体・他アイコンへスタイルが漏れるため | FR-006 | [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) |
+| D-32 | 内部 ID を `<アイコンID>__<元ID>` に付け替えて参照も書き換え、ルートの `width`/`height` は除去して `focusable="false"` を付ける | Claude判断（定石） | 同一ページに複数 SVG を置いたときのグラデーション等の衝突を防ぎ、サイズを利用側に委ねるため | FR-006 | [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) |
+| D-33 | 全 `/mcp`・`/api/*` に Host（無認証時）・Origin・Content-Type 検証をかけ、CORS ヘッダーは返さない | Claude判断（定石） | 無認証ローカルモードでも CSRF・DNS リバインディング・ローカルプロキシ経由の誤公開を防ぐため | FR-001, NFR-013 | [ADR-014](adr/ADR-014-request-origin-protection.md) |
+| D-34 | Web セッションは `ICONKIT_TOKEN` を鍵とする HMAC 署名 Cookie（30 日、サーバー側状態なし）とし、トークンは 32 文字以上を必須にする | Claude判断（定石） | 再起動でログインが切れず、トークン変更で全端末を失効できるため | FR-009, API-011 | — |
+| D-35 | `source_type` は作成経路として不変にし、別に `needs_review`（MCP 作成・上書きで 1、Web 操作で 0）を持つ | Claude判断（おすすめ） | v0.3 では Web 編集で `mcp` が `web` に変わり「AI が作った」情報と「未確認」の区別が失われたため | TBL-001, FR-007, FR-008, API-012 | — |
+| D-36 | Web からの更新は `expectedUpdatedAt` による楽観ロックとし、不一致は `409 STALE_WRITE` | Claude判断（定石） | AI の上書きとオーナーの編集が重なったときの更新消失を防ぐため | FR-008, API-009, API-012 | — |
+| D-37 | Web UI の PATCH で ID 変更を許可する（タグは `ON UPDATE CASCADE`） | Claude判断（おすすめ） | D&D の自動提案 ID や AI の命名を後から直せるようにするため。利用先は SVG をコピーして使うので ID 変更の影響を受けない | FR-008, API-009, TBL-002 | — |
+| D-38 | 起動時と 24 時間ごとに `VACUUM INTO` で自動バックアップし、14 世代保持する | Claude判断（定石） | 物理削除と AI の書き込み権限があるため、外部ツールに頼らない復旧手段が要るため | FR-010, NFR-007 | — |
+| D-39 | 検索はメモリ上の索引（SVG を除くメタデータ）に対して行い、書き込みのコミット後に該当 1 件を差し替える。1 トークンは最も重い一致 1 つだけを加点する | Claude判断（定石） | 5,000 件でも p95 50ms を守り、同じ語の二重加算による順位の歪みを防ぐため | FR-002, NFR-002 | — |
+| D-40 | `search_icons` に `svgBytes` を載せ、`get_icon` は 1 応答の SVG 合計を 256KB までにする | Claude判断（定石） | 大きなイラスト SVG を 20 件取得してコンテキストを溢れさせないため | FR-003, API-001, API-002 | — |
+| D-41 | 登録・更新は成功時も `warnings[]`（`hardcoded_color`・`removed_content`・`large_svg`・`new_category`）を返し、カテゴリは大文字小文字を無視して既存表記に寄せる | Claude判断（おすすめ） | 色が固定された outline アイコンやカテゴリの表記ゆれを登録時に気付かせるため | FR-004, FR-006, API-003 | — |
+| D-42 | Web UI のコピーは非 HTTPS（安全でないコンテキスト）では `execCommand('copy')` にフォールバックする | Claude判断（定石） | Tailscale の `http://` 経由では `navigator.clipboard` が使えないため | FR-007 | — |
+| D-43 | MCP はステートレス Streamable HTTP（JSON 応答）とし、リクエストごとにサーバー/トランスポートを生成、`GET`/`DELETE /mcp` は 405 | Claude判断（定石） | 通知・ストリーミングが不要で、セッション管理を持たずに済むため | FR-001, API-001〜005 | [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md) |
+| D-44 | スキーマ版数は `PRAGMA user_version` で管理し、起動時に番号付きマイグレーションを適用する | Claude判断（定石） | 将来の列追加を安全に行うため | 08 全体 | — |
+| D-45 | Web UI は `tsc` で ES Modules に変換するだけでバンドラを使わない | Claude判断（定石） | D-28 の「最小ビルド」を具体化するため | 07, 11 | — |
+| D-46 | MCP ツール呼び出しごとに `tool`・`durationMs`・`resultCount`・`ids` を JSON Lines で記録する | Claude判断（定石） | KPI（検索利用率・0 件率）を測れるようにするため | NFR-014 | — |
+| D-47 | 無認証で許すループバックは `127.0.0.1` / `::1` / `localhost` の 3 つに統一する | Claude判断（定石） | v0.3 では FR-001 と NFR-005 で定義がずれていたため | FR-001, NFR-005 | — |
+| D-48 | D&D の ID 自動提案はファイル名を ASCII ケバブケース化し、空になれば `untitled-N` として要入力にする | Claude判断（定石） | 日本語ファイル名などで不正 ID が生成されるのを防ぐため | FR-008 | — |
+| D-49 | 他 PC からは `tailscale serve`（tailnet 内 HTTPS）経由で接続し、iconkit は `127.0.0.1` 待ち受けのまま `ICONKIT_TOKEN` を設定する（Q-02 を解決） | ユーザー（おすすめ採用） | インターネット露出ゼロのまま HTTPS になり、クリップボード API と `Secure` Cookie がそのまま使えるため | NFR-005, 11 §10 | [ADR-014](adr/ADR-014-request-origin-protection.md) |
+| D-50 | MCP からはオーナー確認済み（`needs_review = 0`）のアイコンを上書き・削除できない（`FORBIDDEN`）。AI 未確認分のみ可（Q-03 を解決） | ユーザー（おすすめ採用） | AI の誤操作で確認済み資産が消える・差し替わるのを構造的に防ぐため | FR-004, FR-005, API-003, API-005 | — |
 
 </details>
 
@@ -120,14 +143,15 @@ flowchart LR
 | REQ-001 常駐サーバー | US-001, US-006 | UC-005 | FR-001 | — | API-006 | — |
 | REQ-002 用途・タグ検索 | US-002 | UC-001 | FR-002 | SCR-001 | API-001, API-007 | TBL-001, TBL-002 |
 | REQ-003 SVG除外検索・一括取得 | US-001, US-003 | UC-001 | FR-002, FR-003 | — | API-001, API-002 | TBL-001, TBL-002 |
-| REQ-004 MCP 登録・更新・削除 | US-004 | UC-002 | FR-004, FR-005 | — | API-003, API-005 | TBL-001, TBL-002 |
-| REQ-005 Web UI 管理・D&D登録 | US-005 | UC-003, UC-004 | FR-007, FR-008 | SCR-001 | API-007〜010 | TBL-001, TBL-002 |
+| REQ-004 MCP 登録・更新・削除 | US-004 | UC-002 | FR-004, FR-005, FR-010 | — | API-003, API-005 | TBL-001, TBL-002 |
+| REQ-005 Web UI 管理・D&D登録 | US-005 | UC-003, UC-004 | FR-007, FR-008 | SCR-001 | API-007〜010, API-012 | TBL-001, TBL-002 |
 | REQ-006 HTTP MCP 共通接続 | US-006 | UC-005 | FR-001 | — | API-001〜005 | — |
 | REQ-007 メタデータ管理 | US-002, US-004, US-005 | UC-001〜004 | FR-002, FR-004, FR-007, FR-008 | SCR-001 | API-001, API-003, API-007〜009 | TBL-001, TBL-002 |
 | REQ-008 カテゴリ・タグ把握 | US-002 | UC-001 | FR-005 | SCR-001 | API-004, API-007 | TBL-001, TBL-002 |
 | REQ-009 SVG サニタイズ・正規化 | US-003, US-004, US-005 | UC-002, UC-004 | FR-006 | — | API-003, API-008, API-009 | TBL-001 |
-| REQ-010 認証・フェイルセーフ | US-006 | UC-005 | FR-001, FR-009 | SCR-002 | API-001〜011 | — |
+| REQ-010 認証・フェイルセーフ | US-006 | UC-005 | FR-001, FR-009 | SCR-002 | API-001〜012 | — |
 | REQ-011 空から開始 | US-004, US-005 | UC-002, UC-004 | FR-004, FR-008 | SCR-001 | API-003, API-008 | TBL-001 |
+| REQ-017 誤操作からの復旧 | US-004 | UC-002, UC-005 | FR-004, FR-005, FR-010 | — | API-003, API-005 | TBL-001 |
 | REQ-012〜016（Won't） | — | — | — | — | — | — |
 
 ## ドキュメント索引
@@ -151,3 +175,6 @@ flowchart LR
 - [ADR-010](adr/ADR-010-start-empty-grow-asset-library.md)：空から開始し開発の中で育てるアセット集（D-21）
 - [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md)：SVG ファースト＋読み書き 5 ツール構成（D-23、D-27）
 - [ADR-012](adr/ADR-012-sqlite-single-file-storage.md)：`node:sqlite` 単一ファイル永続化（D-24）
+- [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md)：構文木＋許可リスト方式の SVG サニタイズ（D-30〜D-32）
+- [ADR-014](adr/ADR-014-request-origin-protection.md)：Host / Origin / Content-Type 検証（D-33）
+- D-29, D-34〜D-50：v0.4 の詳細設計（並び順、Cookie、要確認、楽観ロック、ID 変更、バックアップ、検索索引、取得上限、警告、コピー、MCP ステートレス、マイグレーション、ビルド、ログ、ループバック、ID 提案）

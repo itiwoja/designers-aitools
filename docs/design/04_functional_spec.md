@@ -1,35 +1,38 @@
 # 04. 機能仕様
-- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[03_use_cases.md](03_use_cases.md)
+- プロジェクト：iconkit ／ 版数：v0.4（2026-12-14） ／ インプット：[03_use_cases.md](03_use_cases.md)
 
 > **3行で**
-> 1. サーバー起動・認証（FR-001）、MCP 読み書き 5 ツール（FR-002〜005）、SVG サニタイズ（FR-006）、Web 管理 UI（FR-007〜009）の 9 機能で構成します。
-> 2. 検索は `Intl.Segmenter`（`ja`）による単語分割＋重み付きスコア加算、SVG は登録時に必ずサニタイズと `aria-hidden="true"` 付与を行います。
-> 3. すべてのデータ操作は SQLite（`TBL-001`, `TBL-002`）に即時永続化され、MCP と Web UI で同じ最新状態を参照します。
+> 1. サーバー起動・保護・認証（FR-001）、MCP 読み書き 5 ツール（FR-002〜005）、SVG サニタイズ（FR-006）、Web 管理 UI（FR-007〜009）、自動バックアップ（FR-010）の 10 機能で構成します。
+> 2. 検索はメモリ上の索引に対し `Intl.Segmenter`（`ja`）分割＋重み付きスコア加算、SVG は構文木＋許可リストで安全化してから保存します。
+> 3. AI が作成・上書きしたものは「要確認」に入り、オーナーが Web UI で確認・修正するまで区別されます。
 
 ## 🧭 判断してほしいこと
 | # | 種類 | 論点 | 選択肢 | おすすめ（理由） | 決まらないと止まるもの |
 |---|---|---|---|---|---|
-| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | `search_icons` / `register_icon` のツール説明に案内を明記し、Web UI に `sourceType: "mcp"` フィルタを設ける | [FR-002](#fr-002search_icons日本語複合語タグ検索), [FR-004](#fr-004register_icon登録更新) |
-| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | — | 登録・更新時のサーバー側サニタイズ、64KB 上限、厳格な CSP を適用する | [FR-006](#fr-006svg-サニタイズ軽量正規化) |
+| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認で低品質な SVG を登録する | — | ツール説明に検索優先・確認後登録を明記し、AI 登録分は `needs_review = 1` で Web UI の「要確認」に溜める | [FR-002](#fr-002search_icons日本語複合語タグ検索), [FR-004](#fr-004register_icon登録上書き) |
+| R-02 | リスク | 不正な SVG による Web UI 上の XSS、スタイル・ID 衝突、DB 肥大化 | — | 許可リスト方式サニタイズ、64KB 上限、厳格な CSP | [FR-006](#fr-006svg-サニタイズ正規化) |
 
 ## 全体図
 ```mermaid
 flowchart TB
-  Req[HTTP リクエスト] --> FR1[FR-001 認証・ルーティング]
+  Req[HTTP リクエスト] --> G[FR-001 RequestGuard<br>Host・Origin・Content-Type]
+  G --> FR1[FR-001 認証]
   FR1 -->|/mcp| MCP[FR-002 search / FR-003 get / FR-004 register / FR-005 categories・delete]
-  FR1 -->|/api/*・/| Web[FR-007 閲覧・コピー / FR-008 D&D登録・編集・削除 / FR-009 ログイン]
+  FR1 -->|/api/*・/| Web[FR-007 閲覧・コピー / FR-008 登録・編集・確認・削除 / FR-009 ログイン]
   MCP --> San[FR-006 SVG サニタイズ]
   Web --> San
   San --> DB[(SQLite TBL-001・TBL-002)]
+  DB -.->|書き込み後に反映| Idx[検索索引<br>メモリ]
+  DB -.-> Bk[FR-010 自動バックアップ]
 ```
-見てほしいところ：MCP 経由と Web UI 経由のどちらの書き込みも必ず `FR-006 SVG サニタイズ` を通過してから SQLite に入ります。
+見てほしいところ：MCP と Web UI のどちらの書き込みも `FR-006` を通ってから SQLite に入り、コミット後にメモリの検索索引へ反映されます。
 
 ## 要点
-- [機能一覧](#機能一覧)：`FR-001`〜`FR-009`（Must 8 件、Should 1 件）
-- [FR-002](#fr-002search_icons日本語複合語タグ検索)：`Intl.Segmenter` 単語分割と重み付きスコア表
-- [FR-004](#fr-004register_icon登録更新) / [FR-006](#fr-006svg-サニタイズ軽量正規化)：上書き保護と危険要素除去ルール
-- [FR-007 / FR-008](#fr-007web-ui-一覧検索プレビューコピー)：Web 管理 UI と複数 D&D 一括投入
-- [権限マトリクス](#権限マトリクス)と [ステータス定義](#スタイル登録経路の定義)
+- [機能一覧](#機能一覧)：`FR-001`〜`FR-010`（Must 8 件、Should 2 件）
+- [FR-002](#fr-002search_icons日本語複合語タグ検索)：分割・照合・スコア・同点時の順位まで確定
+- [FR-004](#fr-004register_icon登録上書き) / [FR-006](#fr-006svg-サニタイズ正規化)：上書き保護と許可リスト
+- [FR-008](#fr-008web-ui-登録編集確認削除)：D&D の ID 自動提案規則・楽観ロック・要確認
+- [権限マトリクス](#権限マトリクス)と [状態の定義](#スタイル作成経路要確認の定義)
 
 ---
 
@@ -38,109 +41,140 @@ flowchart TB
 ## 機能一覧
 | ID | 機能名 | 概要 | 関連UC | 優先度 |
 |---|---|---|---|---|
-| FR-001 | Streamable HTTP 起動・認証 | HTTP/MCP 待ち受け、`ICONKIT_TOKEN` 認証、非ローカル無認証起動拒否 | UC-005 | Must |
-| FR-002 | `search_icons`（日本語複合語・タグ検索） | 単語分割＋スコア加算検索。SVG 本体を除きメタデータ返却 | UC-001 | Must |
-| FR-003 | `get_icon`（複数一括 SVG 取得） | 1〜20 件の ID から SVG 本体と詳細メタデータを一括返却 | UC-001 | Must |
-| FR-004 | `register_icon`（登録・更新） | SVG とメタデータの検証・サニタイズ・SQLite 保存（既定上書き禁止） | UC-002 | Must |
-| FR-005 | `list_categories` / `delete_icon` | カテゴリ・タグ集計一覧の取得、および指定 ID の削除 | UC-001, UC-002 | Should |
-| FR-006 | SVG サニタイズ・軽量正規化 | 危険要素・属性の除去、`<svg>`/`viewBox` 検証、`aria-hidden="true"` 付与 | UC-002, UC-004 | Must |
-| FR-007 | Web UI 一覧・検索・プレビュー・コピー | 条件絞込、サイズ・背景明暗切替、SVG ワンクリックコピー | UC-003 | Must |
-| FR-008 | Web UI 単体/複数 D&D 登録・編集・削除 | D&D 一括投入・フォーム登録・メタデータ/SVG 編集・削除 | UC-003, UC-004 | Must |
-| FR-009 | Web UI ログイン認証 | `ICONKIT_TOKEN` 有効時のログイン画面（`SCR-002`）と Cookie 発行 | UC-005 | Must |
+| FR-001 | 起動・リクエスト保護・認証 | 設定検証、Host/Origin/Content-Type 検証、Bearer/Cookie 認証、非ローカル無認証起動拒否 | UC-005 | Must |
+| FR-002 | `search_icons`（日本語複合語・タグ検索） | メモリ索引への分割＋スコア加算検索。SVG 本体を除きメタデータ返却 | UC-001 | Must |
+| FR-003 | `get_icon`（複数一括 SVG 取得） | 1〜20 件の ID から SVG 本体と詳細を一括返却（合計 256KB 上限） | UC-001 | Must |
+| FR-004 | `register_icon`（登録・上書き） | 検証・サニタイズ・保存。既定上書き禁止、確認済みは上書き不可（D-50） | UC-002 | Must |
+| FR-005 | `list_categories` / `delete_icon` | カテゴリ・タグ集計、および指定 ID の削除 | UC-001, UC-002 | Should |
+| FR-006 | SVG サニタイズ・正規化 | 構文木＋許可リスト、内部 ID 付け替え、`<style>` 拒否、警告生成 | UC-002, UC-004 | Must |
+| FR-007 | Web UI 一覧・検索・プレビュー・コピー | 条件絞込、要確認フィルタ、サイズ・明暗切替、SVG コピー | UC-003 | Must |
+| FR-008 | Web UI 登録・編集・確認・削除 | D&D 一括投入、編集（ID 変更含む・楽観ロック）、確認済みにする、削除 | UC-003, UC-004 | Must |
+| FR-009 | Web UI ログイン認証 | `ICONKIT_TOKEN` 有効時のログイン画面と署名 Cookie | UC-005 | Must |
+| FR-010 | 自動バックアップ | 起動時と 24 時間ごとの `VACUUM INTO`、世代管理 | UC-005 | Should |
 
 ## 機能詳細
 
-### FR-001：Streamable HTTP 起動・認証 〔UC-005〕
-- 概要：`Hono` + `@hono/node-server` で HTTP サーバーを起動し、`POST /mcp`（MCP）、`/api/*`（REST）、`/`（Web UI）、`/health` を提供する。
-- 入力：環境変数 `HOST`（既定 `127.0.0.1`）、`PORT`（既定 `3840`）、`ICONKIT_DB_PATH`（既定 `./data/iconkit.db`）、`ICONKIT_TOKEN`（任意）。
-- 処理：
-  1. `HOST` がループバック（`127.0.0.1` / `::1` / `localhost`）以外かつ `ICONKIT_TOKEN` が未設定（または空文字）なら即座にエラー終了する（フェイルセーフ）。
-  2. `GET /health` は認証不要で状態と登録件数を返す。
-  3. `ICONKIT_TOKEN` 設定時は、`/mcp` は `Authorization: Bearer <TOKEN>`（タイミングセーフ比較 `crypto.timingSafeEqual`）、`/api/*`（`/api/auth/*` 除く）は Bearer または有効な HttpOnly Cookie を検証する。
-- エラー：認証失敗時は `401 UNAUTHORIZED`（Web 画面 `/` は `/login` へ誘導）。
+### FR-001：起動・リクエスト保護・認証 〔UC-005〕
+- 概要：`Hono` + `@hono/node-server` で HTTP サーバーを起動し、`POST /mcp`（MCP）、`/api/*`（REST）、`/`・`/login`・`/assets/*`（Web UI）、`/health` を提供する。
+- 入力（環境変数、`zod` で検証）：`HOST`（既定 `127.0.0.1`）、`PORT`（既定 `3840`）、`ICONKIT_DB_PATH`（既定 `./data/iconkit.db`）、`ICONKIT_TOKEN`（任意・設定時は 32 文字以上）、`ICONKIT_BACKUP_DIR`（既定 `<DB と同じ場所>/backups`）、`ICONKIT_BACKUP_KEEP`（既定 14）。
+- 起動時処理：
+  1. `HOST` がループバック（`127.0.0.1` / `::1` / `localhost`）以外かつ `ICONKIT_TOKEN` 未設定（空文字含む）なら、理由を標準エラーに出して `exit 1`。`ICONKIT_TOKEN` が 32 文字未満でも `exit 1`。
+  2. DB を開き、接続 PRAGMA 設定・マイグレーション適用（[08](08_database.md#方針)）後、メタデータを検索索引に読み込む。
+  3. 起動バックアップ（FR-010）を非同期で開始し、待ち受けを開始する。`SIGTERM` で新規受付停止→DB クローズ→終了。
+- リクエスト時処理（`RequestGuard` → `AuthMiddleware`、[ADR-014](adr/ADR-014-request-origin-protection.md)）：
+  1. `/health` 以外の全ルートで Host / Forwarded 系ヘッダー（トークン未設定時）、Origin、Content-Type を検証する（違反は `403` / `415`）。
+  2. `ICONKIT_TOKEN` 設定時、`/mcp` は `Authorization: Bearer` を、`/api/*`（`/api/auth/*` 除く）は Bearer または `iconkit_session` Cookie を検証する。比較は両辺を SHA-256 してから `crypto.timingSafeEqual`（長さ差による漏えい防止）。
+- 全レスポンスに `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、HTML には CSP（NFR-006）と `X-Frame-Options: DENY` を付与する。
+- エラー：認証失敗は `401 UNAUTHORIZED`（HTML 要求の `/` は `/login` へ 302）。
 
 ### FR-002：`search_icons`（日本語複合語・タグ検索） 〔UC-001〕
 - 概要：日本語複合語・自然文・英語キーワードでアイコンを検索し、SVG 本体を除いて上位件数を返す（[API-001](09_api.md#api-001search_icons)）。
-- 入力：`query`（必須文字列、1〜200 文字）、`category`（任意）、`style`（任意：`outline` | `filled` | `custom`）、`limit`（任意、既定 20、1〜50）。
+- 入力：`query`（必須 1〜200 文字）、`category`（任意）、`style`（任意：`outline` | `filled` | `custom`）、`limit`（任意、既定 20、1〜50）。
+- 索引：起動時に全アイコンのメタデータ（SVG 除く）を読み込み、各フィールドを NFKC＋小文字化した文字列で保持する。書き込みはコミット成功後に該当 1 件だけ差し替える（1 プロセスなので DB と常に一致）。
 - 処理：
-  1. `query` を小文字化・NFKC 正規化し、空白記号で区切ったあと `Intl.Segmenter('ja', { granularity: 'word' })` で単語分割する。
-  2. 汎用ストップワード（`アイコン`, `icon`, `svg`, `画像`, `ボタン`, `マーク`, `用`, `の` 等）を除去し、空になった場合は分割前の語を残す。
-  3. `category` / `style` 指定があれば事前に絞り込む。
-  4. 各トークンについて下表の重みで一致点を加算し、複数トークン一致時は `1 + 0.5 * (一致トークン数 - 1)` の倍率を掛ける。
+  1. `query` を NFKC 正規化・小文字化し、空白・記号で区切ったあと `Intl.Segmenter('ja', { granularity: 'word' })` で `isWordLike` の語だけを取り出す。
+  2. ストップワード（`アイコン`, `icon`, `icons`, `svg`, `画像`, `ボタン`, `マーク`, `用`, `の`, `な`, `する`, `ため`）と、**非 ASCII の 1 文字語**（`を`・`に` 等）を除去する。結果が空なら除去前の語を使う。分割前の空白区切り語も 1 トークンとして加える（`虫眼鏡` が `虫`+`眼鏡` に割れても元語で一致させるため）。重複は除く。
+  3. `category`（大文字小文字無視）/ `style` 指定があれば事前に絞り込む。
+  4. 各トークンについて、下表のうち**一致した最も重いもの 1 つ**の点を加算する（同じトークンで複数フィールドを二重加算しない）。一致したトークン数が 2 以上なら合計に `1 + 0.5 × (一致トークン数 − 1)` を掛ける。
 
-  | 一致箇所 | 重み |
-  |---|---|
-  | `id` 完全一致 | 100 |
-  | `id` の単語に一致（`-` 区切り・部分一致） | 45 |
-  | `aliases` に一致 | 35 |
-  | `tags` に一致 | 25 |
-  | `description` に一致 | 15 |
-  | `useWhen` に一致 | 12 |
-  | `category` に一致 | 10 |
+  | 一致箇所 | 判定 | 重み |
+  |---|---|---|
+  | `id` 完全一致 | トークン = id | 100 |
+  | `aliases` 完全一致 | トークン = 別名のどれか | 60 |
+  | `id` の語に一致 | `-` 区切りの語のどれかがトークンで始まる | 45 |
+  | `tags` 完全一致 | トークン = タグのどれか | 40 |
+  | `aliases` / `tags` 部分一致 | 部分文字列として含む（トークン 2 文字以上） | 25 |
+  | `description` 部分一致 | 部分文字列 | 15 |
+  | `useWhen` 部分一致 | 部分文字列 | 12 |
+  | `category` 一致 | 完全一致 | 10 |
 
-- 出力：スコア降順・同点時は更新日時降順で上位 `limit` 件（`id`, `style`, `category`, `tags`, `description`, `useWhen`, `sourceType`, `updatedAt`）と `hint`（SVG は `get_icon` で取得する旨、0 件時は絵文字代用禁止と `register_icon` の案内）。
+  5. スコア 0 は除外。並び順は スコア降順 → `updatedAt` 降順 → `id` 昇順。
+- 出力：上位 `limit` 件（API-001 の出力項目）と `total`（スコア > 0 の件数）、`hint`。
 - ビジネスルール：BR-01 検索レスポンスに `svg` 文字列を含めない。
 
 ### FR-003：`get_icon`（複数一括 SVG 取得） 〔UC-001〕
-- 概要：1〜20 件のアイコン ID からサニタイズ済み SVG 本体と詳細メタデータを一括返却する（[API-002](09_api.md#api-002get_icon)）。
-- 入力：`ids`（必須、`string[]`、1〜20 件）。
-- 処理：重複排除しつつ順序を保って SQLite から取得し、未発見 ID ごとにレーベンシュタイン距離・部分一致による近似 ID 候補（最大 5 件）を添える。
+- 概要：1〜20 件のアイコン ID からサニタイズ済み SVG 本体と詳細を一括返却する（[API-002](09_api.md#api-002get_icon)）。
+- 処理：重複排除しつつ入力順を保って取得する。SVG 合計が 256KB を超える要素以降は `PAYLOAD_TOO_LARGE` を要素単位で返す（1 件目は必ず返す）。未発見 ID には、索引上の全 ID とのレーベンシュタイン距離 ≤ 2 または部分一致の候補を距離昇順で最大 5 件添える。
 - エラー：`ids` が空または 20 件超は `INVALID_ARGUMENT`、全件未発見は `isError: true`。
 
-### FR-004：`register_icon`（登録・更新） 〔UC-002〕
-- 概要：SVG アイコンを検証・サニタイズして新規登録または上書き更新する（[API-003](09_api.md#api-003register_icon)）。
-- 入力：`id`（ケバブケース `^[a-z0-9]+(-[a-z0-9]+)*$`、1〜80 文字）、`svg`（1〜65,536 バイト）、`style`（既定 `custom`）、`category`（必須、1〜40 文字）、`description`（必須、1〜120 文字）、`useWhen`（任意、`string[]` 最大 5 件・各 40 文字以内）、`avoidFor`（任意、120 文字以内）、`aliases`（任意、`string[]` 最大 10 件）、`tags`（任意、`string[]` 最大 20 件）、`source`（任意、160 文字以内）、`overwrite`（任意、既定 `false`）。
+### FR-004：`register_icon`（登録・上書き） 〔UC-002〕
+- 概要：SVG アイコンを検証・サニタイズして新規登録または上書きする（[API-003](09_api.md#api-003register_icon)）。
+- 入力：API-003 のとおり。
 - 処理：
-  1. 既存 `id` があり `overwrite !== true` なら `CONFLICT` を返す。
-  2. FR-006 で SVG をサニタイズ・正規化する。
-  3. トランザクション内で `TBL-001` と `TBL-002` を登録/更新（`sourceType: "mcp"`）する。
+  1. `zod` で全項目を検証する（違反は `INVALID_ARGUMENT`）。
+  2. FR-006 で SVG をサニタイズ・正規化し、警告を集める。
+  3. `BEGIN IMMEDIATE` で既存 `id` を確認：
+     - 既存なし → 作成（`source_type = 'mcp'`、`needs_review = 1`）。
+     - 既存あり・`overwrite !== true` → `CONFLICT`。
+     - 既存あり・`overwrite === true`・既存が `needs_review = 0` → `FORBIDDEN`（D-50）。
+     - 既存あり・`overwrite === true`・`needs_review = 1` → 全項目置換（`source_type`・`created_at` は維持、`needs_review = 1`）。
+  4. タグを全削除→再挿入し、コミット後に検索索引を更新する。
 
 ### FR-005：`list_categories` / `delete_icon` 〔UC-001, UC-002〕
-- `list_categories`（[API-004](09_api.md#api-004list_categories)）：総件数、カテゴリ別件数と代表 ID（最大 5 件）、上位タグ一覧（最大 30 件）を返す。
-- `delete_icon`（[API-005](09_api.md#api-005delete_icon)）：指定 `id` を物理削除する。不在時は `NOT_FOUND`。
+- `list_categories`（[API-004](09_api.md#api-004list_categories)）：総件数、カテゴリ別件数と代表 ID（更新日時の新しい順に最大 5 件）、上位タグ（件数降順・同数はタグ昇順で最大 30 件）を返す。
+- `delete_icon`（[API-005](09_api.md#api-005delete_icon)）：指定 `id` を物理削除する。不在時は `NOT_FOUND`、`needs_review = 0` なら `FORBIDDEN`（D-50）。
 
-### FR-006：SVG サニタイズ・軽量正規化 〔UC-002, UC-004〕
-- 概要：登録・更新されるすべての SVG に対してサーバー側で安全性と描画互換性を担保する。
-- 処理：
-  1. バイト長が 64KB（65,536 バイト）を超える場合は `PAYLOAD_TOO_LARGE` で拒否する。
-  2. 先頭・末尾の XML 宣言/コメントを除き、ルートが単一の `<svg ...>...</svg>` であり `viewBox` 属性（または数値の `width`/`height` から `0 0 w h` を補完可能な状態）を持つことを検証する。
-  3. `<script>`・`<foreignObject>`・`<iframe>`・`<object>`・`<embed>`・`<style>` 内の `@import` / `expression(`、すべての `on*` イベント属性、`javascript:` / `data:text/html` / 外部 URL `http(s)://` を含む `href`・`xlink:href` を除去する。
-  4. ルート `<svg>` に `aria-hidden="true"` が無ければ付与し、余分な改行を圧縮して保存する。
-- エラー：サニタイズ後に有効な描画要素が残らない、または `<svg>` でない場合は `UNSAFE_SVG`。
+### FR-006：SVG サニタイズ・正規化 〔UC-002, UC-004〕
+- 概要：登録・更新されるすべての SVG を、構文木＋許可リスト方式で安全化・正規化する（[ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md)）。
+- 処理・許可リスト・書き換え規則・警告：[08_database.md の SVG サニタイズ・正規化規則](08_database.md#svg-サニタイズ正規化規則) を正とする（サイズ検査 → 構文検査 → `<style>` 拒否 → 要素・属性の許可リスト → 内部 ID 付け替え → ルート正規化 → 空チェック → 再シリアライズ）。
+- 冪等性：サニタイズ済み SVG を再度通しても同じ結果になること（内部 ID は `<アイコンID>__` 接頭辞が既にあれば元 ID 部分だけを取り出して付け直す）。テストで保証する。
+- エラー：`PAYLOAD_TOO_LARGE`、`UNSAFE_SVG`（`reason`: `not_svg` / `style_element` / `no_viewbox` / `empty` / `parse_error`）。
 
 ### FR-007：Web UI 一覧・検索・プレビュー・コピー 〔UC-003〕
 - 概要：ブラウザからアセット集を閲覧・検索し、SVG をコピーする（`SCR-001`、[API-007](09_api.md#api-007get-apiicons)）。
-- 機能：キーワード検索（150ms デバウンス）、カテゴリ・スタイル・登録経路（`all` / `mcp` / `web`）フィルタ、並び順切替（更新日時降順 / ID 昇順）、サイズ（20 / 24 / 32px）・背景（明 / 暗）切替、1 クリック SVG コピー、`mcp` 登録バッジ表示。
+- 機能：キーワード検索（150ms デバウンス、`search_icons` と同じ順位）、カテゴリ・スタイル・作成経路（`all` / `mcp` / `web`）フィルタ、**「要確認」トグル（件数バッジ付き）**、並び順（更新日時降順が既定 / ID 昇順 / 関連度）、サイズ（20 / 24 / 32 / 48px）・背景（明 / 暗）切替、SVG コピー。
+- コピー：`window.isSecureContext` なら `navigator.clipboard.writeText`、そうでなければ（Tailscale の `http://` 経由など）非表示 `<textarea>` + `document.execCommand('copy')` にフォールバックする。
+- 表示：サニタイズ済み SVG をインライン描画する（`<style>` 拒否と内部 ID 付け替えにより、カード間でスタイル・ID が干渉しない）。
 
-### FR-008：Web UI 単体/複数 D&D 登録・編集・削除 〔UC-003, UC-004〕
-- 概要：Web UI から SVG を追加・修正・削除する（`SCR-001`、[API-008〜010](09_api.md#api-008post-apiicons)）。
+### FR-008：Web UI 登録・編集・確認・削除 〔UC-003, UC-004〕
+- 概要：Web UI から SVG を追加・修正・確認・削除する（`SCR-001`、[API-008〜010, 012](09_api.md#api-008post-apiicons)）。
 - 機能：
-  1. `.svg` ファイルの D&D / ファイル選択による複数一括プレビューと一括登録（ファイル名からケバブケース ID を自動提案し、重複時は UI 上で警告・上書きチェック選択可）。
+  1. `.svg` ファイルの D&D / ファイル選択による複数一括プレビューと一括登録（最大 50 件／回）。ID の自動提案規則：
+     - 拡張子を除いたファイル名を NFKC → camelCase・PascalCase の境界と空白・`_`・`.` を `-` に → 小文字化 → `[a-z0-9-]` 以外を除去 → 連続 `-` を 1 つに・先頭末尾の `-` を除去 → 80 文字で切る。
+     - 結果が空（例：`矢印.svg`）なら `untitled-1`, `untitled-2`… とし、行を「要入力」表示にする。
+     - 既存 ID・同一バッチ内重複は行に警告を出し、「上書き」チェックか ID 修正を求める。
+     - 説明は空なら ID から仮入力（`arrow-right` → `arrow right`）。カテゴリ・タグは全行一括指定欄を設ける。
   2. SVG 文字列貼付による単体登録。
-  3. 詳細ドロワー/ペインでのメタデータおよび `svg` 本体の編集保存（`PATCH`）、削除確認ダイアログ後の削除（`DELETE`）。
+  3. 詳細ペインでのメタデータ・`svg`・`id` 編集。保存時は一覧取得時の `updatedAt` を `expectedUpdatedAt` として送り、`STALE_WRITE` なら「他で更新されています。最新を読み込みますか？（入力内容は保持）」を表示する。
+  4. 「確認済みにする」ボタン（`needs_review = 1` のときのみ表示）で `POST /api/icons/:id/review`。編集保存でも確認済みになる。
+  5. 削除確認ダイアログ後の削除（`DELETE`）。
+  6. Web からの登録・保存は常に `needs_review = 0`。
 
 ### FR-009：Web UI ログイン認証 〔UC-005〕
 - 概要：`ICONKIT_TOKEN` 設定時にブラウザセッションを保護する（`SCR-002`、[API-011](09_api.md#api-011post-apiauthlogin--post-apiauthlogout)）。
-- 処理：トークン入力後、`POST /api/auth/login` で検証して `HttpOnly; SameSite=Strict; Path=/`（HTTPS 時は `Secure`）Cookie を発行する。
+- 処理：トークン入力後、`POST /api/auth/login` で検証して HMAC 署名付き `iconkit_session` Cookie（30 日）を発行する。トークン未設定時は `/login` を `/` へリダイレクトし、ログアウトボタンも表示しない。
+
+### FR-010：自動バックアップ 〔UC-005〕
+- 概要：起動時と以後 24 時間ごとに `VACUUM INTO` で DB のスナップショットを作成し、`ICONKIT_BACKUP_KEEP` 世代を保持する（[08](08_database.md#データ保持バックアップ)）。
+- 前回以降に書き込みが無ければスキップする。失敗時はエラーログを出し、サービスは継続する。
 
 ## 権限マトリクス
-| 機能 | 未認証リクエスト | 認証済み（またはローカル無認証）オーナー / AI |
-|---|---|---|
-| `GET /health` | ○ | ○ |
-| `SCR-002` `/login`・`POST /api/auth/login` | ○ | ○ |
-| `POST /mcp`（FR-002〜005） | ×（`401`） | ○ |
-| `GET/POST/PATCH/DELETE /api/icons*`（FR-007, FR-008） | ×（`401`） | ○ |
-| `SCR-001` `/` | `/login` へ誘導（トークン有効時） | ○ |
+| 機能 | 未認証 | 認証済み（またはローカル無認証）MCP | 認証済み（またはローカル無認証）Web |
+|---|---|---|---|
+| `GET /health` | ○ | ○ | ○ |
+| `/login`・`POST /api/auth/login` | ○ | — | ○ |
+| 検索・取得・カテゴリ（FR-002, 003, 005） | ×（`401`） | ○ | ○ |
+| 新規登録（FR-004, FR-008） | ×（`401`） | ○ | ○ |
+| 上書き・削除：要確認（`needs_review = 1`） | ×（`401`） | ○ | ○ |
+| 上書き・削除：確認済み（`needs_review = 0`） | ×（`401`） | ×（`403`、D-50） | ○ |
+| 確認済みにする・ID 変更（FR-008） | ×（`401`） | — | ○ |
+| `SCR-001` `/` | `/login` へ 302（トークン有効時） | — | ○ |
 
-## スタイル・登録経路の定義
+※ すべて RequestGuard（Host / Origin / Content-Type）通過が前提。
+
+## スタイル・作成経路・要確認の定義
 | 項目 | 値 | 意味 |
 |---|---|---|
-| `style` | `outline` | 線画ベースのアイコン（`stroke="currentColor"` 等） |
-| `style` | `filled` | 塗りベースのアイコン |
-| `style` | `custom` | 多色・イラスト調・複合スタイルの SVG |
-| `sourceType` | `mcp` | AI エージェントが MCP 経由で登録 |
-| `sourceType` | `web` | オーナーが Web UI から登録 |
+| `style` | `outline` | 線画ベース。色は `stroke="currentColor"`、`fill="none"` を推奨（違反は `hardcoded_color` 警告） |
+| `style` | `filled` | 塗りベース。色は `fill="currentColor"` を推奨 |
+| `style` | `custom` | 多色・イラスト調・複合スタイル |
+| `sourceType` | `mcp` / `web` | 作成した経路。作成後は変わらない |
+| `needsReview` | `true` | AI が作成・上書きし、オーナー未確認 |
+| `needsReview` | `false` | Web UI で作成・編集・確認済みにした |
 
 ## このドキュメントで決まったこと
-- [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md)：読み書き 5 ツール・SVG サニタイズ必須（FR-002〜006）
-- D-18, D-26, D-27：`Intl.Segmenter` 検索、フェイルセーフ認証、64KB・危険要素除去ルール
+- [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md)：読み書き 5 ツール（FR-002〜005）
+- [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md)：許可リスト方式サニタイズ（FR-006）
+- [ADR-014](adr/ADR-014-request-origin-protection.md)：RequestGuard（FR-001）
+- D-18, D-26：検索方式、フェイルセーフ認証
+- D-35〜D-42, D-47, D-48：要確認フラグ、楽観ロック、ID 変更、自動バックアップ、メモリ索引と照合規則、`get_icon` 上限、警告、クリップボードのフォールバック、ループバック定義、ID 自動提案規則

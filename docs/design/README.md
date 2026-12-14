@@ -1,13 +1,11 @@
 # iconkit 設計書
-> **3行で**：`ikki-server` に常駐し、フロント開発で使う SVG アイコンを空の状態から貯めて検索・取得・登録できる自分専用アセット集サーバー ／ Streamable HTTP MCP（読み書き 5 ツール）と同居 Web 管理 UI が単一の SQLite DB を共有 ／ npm 配布・外部セット自動取込・マルチユーザー・本番 CDN 配信はやらない
+> **3行で**：`ikki-server` に常駐し、フロント開発で使う SVG アイコンを空の状態から貯めて検索・取得・登録できる自分専用アセット集サーバー ／ Streamable HTTP MCP（読み書き 5 ツール）と同居 Web 管理 UI が単一の SQLite DB を共有し、AI 登録分は「要確認」として Web UI で確認する ／ npm 配布・外部セット自動取込・マルチユーザー・本番 CDN 配信はやらない
 
 ## 🧭 判断してほしいこと（全ドキュメントから集約）
 | # | 種類 | 論点 | おすすめ | 決まらないと止まるもの | 詳細 |
 |---|---|---|---|---|---|
-| Q-01 | 未決 | Web UI の初期並び順 | A: 更新日時が新しい順 | SCR-001, API-007 | [06](06_ux_design.md), [09](09_api.md) |
-| Q-02 | トレードオフ | 他 PC からの接続経路 | A: Tailscale 等のプライベート網＋`ICONKIT_TOKEN` | NFR-005 | [05](05_non_functional.md), [07](07_architecture.md) |
-| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認で登録する | ツール説明で検索優先・確認後登録を明記し、Web UI に `mcp` フィルタを設ける | FR-002, FR-004, API-001, API-003 | [04](04_functional_spec.md), [09](09_api.md) |
-| R-02 | リスク | 不正な SVG による Web UI 上の XSS や DB 肥大化 | サーバー側 SVG サニタイズ、64KB 上限、厳格な CSP を適用する | FR-006, NFR-006 | [05](05_non_functional.md), [08](08_database.md) |
+| R-01 | リスク | AI がアセット集を使わず絵文字・自作 SVG を使う、または無確認で登録する | ツール説明で検索優先・確認後登録を明記し、AI 登録分は「要確認」に溜めて Web UI で確認する | FR-002, FR-004, API-001, API-003 | [04](04_functional_spec.md), [09](09_api.md) |
+| R-02 | リスク | 不正な SVG による XSS、スタイル・ID 衝突、DB 肥大化 | 構文木＋許可リスト方式サニタイズ、64KB 上限、厳格な CSP | FR-006, NFR-006 | [08](08_database.md), [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) |
 
 ## 全体図（C4 レベル1：コンテキスト）
 ```mermaid
@@ -33,8 +31,11 @@ flowchart LR
 | [ADR-010](adr/ADR-010-start-empty-grow-asset-library.md) | 外部取込をやめ、空から始めて登録して育てるアセット集にする | 承認（[ADR-004](adr/ADR-004-curated-by-eye.md)・[ADR-007](adr/ADR-007-permissive-sets-start-with-tabler.md) を置換） |
 | [ADR-011](adr/ADR-011-svg-first-read-write-mcp.md) | 検索は SVG なし、取得は一括、登録・更新・削除も MCP 提供 | 承認（[ADR-006](adr/ADR-006-react-in-search-svg-on-demand.md) を置換） |
 | [ADR-012](adr/ADR-012-sqlite-single-file-storage.md) | 永続ストアに `node:sqlite` 単一ファイルを採用 | 承認 |
+| [ADR-013](adr/ADR-013-allowlist-svg-sanitizer.md) | SVG サニタイズを構文木＋許可リスト方式にする | 承認（ADR-011 のサニタイズ方式を更新） |
+| [ADR-014](adr/ADR-014-request-origin-protection.md) | Host / Origin / Content-Type 検証で外部 Web ページからの書き込みを防ぐ | 承認 |
 
 ## 最近の変更
+- [2026-12-14 詳細設計の詰め：安全性・データ整合性・運用（v0.4）](changes/2026-12-14-design-hardening.md)
 - [2026-12-14 ikki-server 常駐・空から育てる自分専用 SVG アセット集へ刷新（v0.3）](changes/2026-12-14-personal-asset-server.md)
 - [2026-12-14 設計レビュー反映（v0.2）](changes/2026-12-14-review-refinements.md)
 - 2026-12-13 初版作成（v0.1）

@@ -1,5 +1,5 @@
 # 10. ER 図 / シーケンス図 / 状態遷移図
-- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[09_api.md](09_api.md)、[08_database.md](08_database.md)
+- プロジェクト：iconkit ／ 版数：v0.4（2026-12-14） ／ インプット：[09_api.md](09_api.md)、[08_database.md](08_database.md)
 
 > **3行で**
 > 1. AI は「検索（SVG なし）→ 一括取得（UC-001）」と「作成・サニタイズ保存（UC-002）」の 2 経路でアセット集とやり取りします。
@@ -26,7 +26,7 @@ flowchart LR
 - [UC-001](#uc-001検索して-svg-を一括取得する)：検索時 SVG 除外・取得時一括返却
 - [UC-002](#uc-002ai-による-svg-登録conflict-例外)：重複保護とサニタイズ
 - [UC-003 / UC-004](#uc-003--uc-004web-ui-dd-一括登録と編集削除) & [UC-005](#uc-005認証エラーとフェイルセーフ起動)
-- [状態遷移図](#状態遷移図)：アセットの登録経路状態とサーバー認証状態
+- [状態遷移図](#状態遷移図)：要確認 ⇄ 確認済み のライフサイクルと楽観ロック
 
 ---
 
@@ -45,8 +45,7 @@ sequenceDiagram
   participant S as SearchEngine
   participant D as SQLite (TBL-001/002)
   A->>M: search_icons({ query: "検索虫眼鏡" })
-  M->>D: 全メタデータ＋タグ読込
-  M->>S: Intl.Segmenter 分割 + 重み付きスコア計算
+  M->>S: Intl.Segmenter 分割 + メモリ索引でスコア計算（DB アクセスなし）
   S-->>M: 上位候補（SVG 除外）
   M-->>A: icons[] + hint
   A->>M: get_icon({ ids: ["search", "x"] })
@@ -64,15 +63,21 @@ sequenceDiagram
   participant Z as SvgSanitizer
   participant D as SQLite (TBL-001/002)
   A->>M: register_icon({ id: "invoice-check", svg, overwrite: false })
-  M->>D: 既存 ID 確認
-  alt 既に同じ ID が存在
-    D-->>M: 既存あり
-    M-->>A: CONFLICT エラー（overwrite: true を案内）
-  else 新規（または overwrite: true）
-    M->>Z: 64KB 検証 + 危険要素除去 + aria-hidden 付与
-    Z-->>M: 安全な SVG
-    M->>D: トランザクション保存（sourceType="mcp"）
-    M-->>A: status="created"
+  M->>Z: 64KB 検証 + 許可リスト + 内部 ID 付け替え
+  alt UNSAFE_SVG（<style> 等）
+    Z-->>M: エラー（reason）
+    M-->>A: UNSAFE_SVG（属性への変換を案内）
+  else 安全な SVG + warnings
+    Z-->>M: svg, bytes, warnings
+    M->>D: BEGIN IMMEDIATE・既存 ID 確認
+    alt 既存あり・overwrite=false
+      M-->>A: CONFLICT
+    else 既存が確認済み・overwrite=true
+      M-->>A: FORBIDDEN（別 ID を案内）
+    else 新規 / 要確認の上書き
+      M->>D: 保存（sourceType="mcp", needsReview=1）・COMMIT
+      M-->>A: created / updated + warnings
+    end
   end
 ```
 
@@ -92,41 +97,60 @@ sequenceDiagram
     R->>Z: サニタイズ・検証
     R->>D: 保存（sourceType="web"）
   end
-  R-->>U: 項目別結果（成功 / 重複 / 不正SVG）
-  O->>U: AI 登録分を確認し編集・保存
-  U->>R: PATCH /api/icons/:id
-  R->>Z: SVG 変更時は再サニタイズ
-  R->>D: 更新
+  R-->>U: 項目別結果（成功 / 重複 / 不正SVG、項目ごとに独立コミット）
+  O->>U: 「要確認」トグルで AI 登録分を確認し編集・保存
+  U->>R: PATCH /api/icons/:id { expectedUpdatedAt, ... }
+  R->>Z: SVG・ID 変更時は再サニタイズ
+  R->>D: 楽観ロック確認・更新（needsReview=0）
 ```
 
 ### UC-005：認証エラーとフェイルセーフ起動
 ```mermaid
 sequenceDiagram
   actor C as クライアント (MCP/Web)
+  participant G as RequestGuard
   participant A as AuthMiddleware
   participant H as Handler
-  C->>A: POST /mcp（トークンなし or 不一致）
+  C->>G: POST /api/icons（Origin: https://evil.example）
+  G-->>C: 403 FORBIDDEN
+  C->>G: POST /mcp（トークンなし or 不一致）
+  G->>A: Host・Origin・Content-Type OK
   A-->>C: 401 UNAUTHORIZED
-  C->>A: POST /mcp（Bearer 正しいトークン）
+  C->>G: POST /mcp（Bearer 正しいトークン）
+  G->>A: OK
   A->>H: 処理委譲
   H-->>C: 200 OK
 ```
 
 ## 状態遷移図
-サーバー上の 1 アセットのライフサイクル（作成経路と更新・削除）。
+1 アセットの確認状態（`needs_review`）のライフサイクル。作成経路 `source_type` は作成時に決まり、以後この図のどの遷移でも変わらない。（D-50）
 ```mermaid
 stateDiagram-v2
-  [*] --> AI登録済み_mcp: register_icon (MCP)
-  [*] --> オーナー登録済み_web: POST /api/icons (Web D&D/単体)
-  AI登録済み_mcp --> AI登録済み_mcp: register_icon (overwrite=true)
-  AI登録済み_mcp --> 確認編集済み_web: Web UI で確認・編集 (PATCH)
-  オーナー登録済み_web --> 確認編集済み_web: Web UI で編集 (PATCH)
-  確認編集済み_web --> AI登録済み_mcp: register_icon (overwrite=true)
-  AI登録済み_mcp --> [*]: delete_icon / DELETE
-  オーナー登録済み_web --> [*]: delete_icon / DELETE
-  確認編集済み_web --> [*]: delete_icon / DELETE
+  [*] --> 要確認: register_icon（MCP 新規）
+  [*] --> 確認済み: POST /api/icons（Web 新規）
+  要確認 --> 要確認: register_icon（overwrite=true）
+  要確認 --> 確認済み: Web で編集保存（PATCH）/ 確認済みにする
+  確認済み --> 確認済み: Web で編集保存・上書き
+  確認済み --> 確認済み: MCP の上書き・削除は FORBIDDEN（状態不変）
+  要確認 --> [*]: delete_icon（MCP）/ DELETE（Web）
+  確認済み --> [*]: DELETE（Web のみ）
 ```
-見てほしいところ：AI が登録した直後は `mcp` 状態として Web UI で絞り込み確認でき、オーナーが編集すると `web` 状態へ移る（任意で再上書き可）シンプルで追いやすい構造です。
+見てほしいところ：AI が触れるのは「要確認」のものだけで、オーナーが一度確認したアセットは Web UI からしか変わりません。
+
+### UC-003：楽観ロックによる同時更新の検出
+```mermaid
+sequenceDiagram
+  actor O as オーナー（Web UI）
+  actor A as AI エージェント
+  participant S as iconkit
+  O->>S: GET /api/icons（invoice-check, updatedAt=T1）
+  A->>S: register_icon(invoice-check, overwrite=true)
+  S-->>A: updated（updatedAt=T2）
+  O->>S: PATCH /api/icons/invoice-check { expectedUpdatedAt: T1, description }
+  S-->>O: 409 STALE_WRITE + 最新 icon（T2）
+  O->>S: 差分を確認して再保存 { expectedUpdatedAt: T2, ... }
+  S-->>O: 200（needsReview=false）
+```
 
 ## このドキュメントで決まったこと
 - なし（[03_use_cases.md](03_use_cases.md)〜[09_api.md](09_api.md) のフローを可視化）

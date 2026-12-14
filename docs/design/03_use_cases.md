@@ -1,5 +1,5 @@
 # 03. ユースケース
-- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[02_user_stories.md](02_user_stories.md)
+- プロジェクト：iconkit ／ 版数：v0.4（2026-12-14） ／ インプット：[02_user_stories.md](02_user_stories.md)
 
 > **3行で**
 > 1. AI エージェントは「探して一括取得する」（UC-001）と「作った SVG を登録・更新・削除する」（UC-002）の 2 つが主軸です。
@@ -73,15 +73,16 @@ flowchart LR
 - 基本フロー：
   1. AI が `register_icon` に `id`・`svg`・`style`・`category`・`description`・`useWhen`・`tags` 等を渡す（[API-003](09_api.md#api-003register_icon)）
   2. サーバーは文字数・ID 形式・サイズ上限（64KB）を検証し、SVG サニタイザーで危険要素・属性を除去し `viewBox` 確認と `aria-hidden="true"` 付与を行う
-  3. `sourceType: "mcp"` として SQLite（`TBL-001`, `TBL-002`）に保存し、登録結果を返す
+  3. `sourceType: "mcp"`・`needsReview: true` として SQLite（`TBL-001`, `TBL-002`）に保存し、登録結果と `warnings[]` を返す
 - 代替フロー：
   - 1a. 既存 ID を上書き更新する場合 → `overwrite: true` を指定して更新する
   - 1b. 不要アイコンを削除する場合 → `delete_icon` を呼ぶ（[API-005](09_api.md#api-005delete_icon)）
 - 例外フロー：
   - E1. 同一 ID が既に存在し `overwrite` が `false`（既定） → `CONFLICT` を返す
-  - E2. `<svg>` ルート欠如・`viewBox` 欠如・サニタイズ後に空・サイズ超過 → `UNSAFE_SVG` または `PAYLOAD_TOO_LARGE` を返す
+  - E2. `<svg>` ルート欠如・`viewBox` 欠如・`<style>` 要素あり・サニタイズ後に空・サイズ超過 → `UNSAFE_SVG`（`reason` 付き）または `PAYLOAD_TOO_LARGE` を返す
+  - E3. 上書き・削除対象がオーナー確認済み（`needsReview: false`） → `FORBIDDEN` を返す（D-50）
 - 事後条件：即座に検索と Web UI から参照可能になる
-- ビジネスルール：BR-02 登録・更新時は必ずサーバー側サニタイズを通す（REQ-009）、BR-03 既定は上書き禁止（`overwrite: false`）
+- ビジネスルール：BR-02 登録・更新時は必ずサーバー側サニタイズを通す（REQ-009）、BR-03 既定は上書き禁止（`overwrite: false`）、BR-07 MCP は確認済みアイコンを変更しない（D-50）
 
 ### UC-003：オーナーが Web UI で閲覧・コピー・編集・削除する 〔US-005〕
 - アクター：オーナー
@@ -89,12 +90,13 @@ flowchart LR
 - トリガー：アイコンを探したい、SVG をコピーしたい、または AI が登録した内容を見直したい
 - 基本フロー：
   1. Web UI が `GET /api/icons` で一覧とカテゴリ・件数を取得する（[API-007](09_api.md#api-007get-apiicons)）
-  2. オーナーがキーワード・カテゴリ・スタイル・登録経路（`mcp` / `web`）やプレビュー設定（サイズ・背景明暗）を切り替えて確認する
-  3. 任意のカードで `<svg>` をクリップボードにコピーする、または右ペインで説明・タグ・`svg`・`source` を編集して `PATCH /api/icons/:id` で保存する（[API-009](09_api.md#api-009patch-apiiconsid)）
+  2. オーナーがキーワード・カテゴリ・スタイル・作成経路（`mcp` / `web`）・「要確認」やプレビュー設定（サイズ・背景明暗）を切り替えて確認する
+  3. 任意のカードで `<svg>` をクリップボードにコピーする、または右ペインで ID・説明・タグ・`svg`・`source` を編集し `expectedUpdatedAt` 付きで `PATCH /api/icons/:id` に保存する（[API-009](09_api.md#api-009patch-apiiconsid)）。変更が無ければ「確認済みにする」を押す（[API-012](09_api.md#api-012post-apiiconsidreview)）
 - 代替フロー：
   - 3a. 不要なアイコンを削除する場合 → 確認ダイアログののち `DELETE /api/icons/:id` を実行する（[API-010](09_api.md#api-010delete-apiiconsid)）
 - 例外フロー：
   - E1. セッション切れ（`401`） → ログイン画面 `SCR-002` へ遷移する
+  - E2. 読み込み後に AI 等が更新していた（`409 STALE_WRITE`） → 入力内容を保持したまま最新版を表示し、確認後に再保存させる
 - 事後条件：変更が SQLite に永続化され、MCP クライアントにも即反映される
 - ビジネスルール：BR-04 Web UI 上の SVG プレビューは CSP とサニタイズ済みデータの双方で保護する
 
@@ -104,13 +106,13 @@ flowchart LR
 - トリガー：手元の `.svg` ファイル（1 件または複数件）や SVG コードをアセット集へ追加したい
 - 基本フロー：
   1. オーナーが「新規登録」モーダル／ドロワーを開くか、ブラウザ画面へ `.svg` ファイルをドラッグ＆ドロップする
-  2. UI はファイル名から仮のケバブケース ID（例：`ArrowRight.svg` → `arrow-right`）を生成し、一覧プレビューに表示する
+  2. UI はファイル名から仮のケバブケース ID（例：`ArrowRight.svg` → `arrow-right`、`矢印.svg` → `untitled-1`＋要入力）を生成し、一覧プレビューに表示する
   3. オーナーがカテゴリ・共通タグ・各説明（省略時は ID から仮入力可）を確認して「登録」を押すと、`POST /api/icons` で 1 件または配列を一括送信する（[API-008](09_api.md#api-008post-apiicons)）
   4. サーバーが各要素を検証・サニタイズして SQLite に保存する
 - 代替フロー：
   - 1a. `.svg` ファイルではなく SVG コード文字列を直接貼り付ける → 単体登録フォームから送信する
 - 例外フロー：
-  - E1. 一括投入の一部で ID 重複や不正 SVG がある → 失敗した項目と理由を一覧表示し、該当箇所だけ修正して再送できるようにする
+  - E1. 一括投入の一部で ID 重複や不正 SVG がある → 成功分は確定させ（項目ごとに独立コミット）、失敗した項目と理由を一覧表示し、該当箇所だけ修正して再送できるようにする
 - 事後条件：新規 SVG が一覧に追加され、AI からも検索可能になる
 - ビジネスルール：BR-05 Web UI 経由の登録は `sourceType: "web"` を記録する
 
@@ -120,13 +122,14 @@ flowchart LR
 - トリガー：サーバー起動（`systemd` 等）、およびクライアントからの接続設定
 - 基本フロー：
   1. サーバーが環境変数（`HOST`, `PORT`, `ICONKIT_DB_PATH`, `ICONKIT_TOKEN`）を読み込む
-  2. `HOST` がループバック以外かつ `ICONKIT_TOKEN` 未設定でないことを検証し、SQLite（`data/iconkit.db`）を初期化する
+  2. `HOST` がループバック以外かつ `ICONKIT_TOKEN` 未設定でないこと（設定時は 32 文字以上）を検証し、SQLite（`data/iconkit.db`）を開いてマイグレーション・検索索引の読み込み・起動バックアップを行う
   3. エージェント設定に URL（例：`http://127.0.0.1:3840/mcp`、必要に応じ `Authorization: Bearer <TOKEN>`）を登録すると接続完了
 - 例外フロー：
   - E1. `HOST=0.0.0.0` なのに `ICONKIT_TOKEN` が未設定 → 起動を即座に中止し、終了コード 1 で警告を出す
   - E2. トークン不一致のリクエスト → `401 UNAUTHORIZED` を返す
+  - E3. 外部サイト由来（`Origin` 不一致）・無認証時の非ループバック `Host` やプロキシ経由のリクエスト → `403 FORBIDDEN` を返す
 - 事後条件：安全に常駐稼働し、読み書きを受け付ける
 - ビジネスルール：BR-06 非ループバック待ち受け時の認証必須フェイルセーフ（REQ-010）
 
 ## このドキュメントで決まったこと
-- BR-01〜BR-06：検索 SVG 除外、サーバー側サニタイズ必須、既定上書き禁止、CSP 保護、登録経路区別、認証フェイルセーフ
+- BR-01〜BR-07：検索 SVG 除外、サーバー側サニタイズ必須、既定上書き禁止、CSP 保護、作成経路区別、認証フェイルセーフ、MCP は確認済みを変更しない

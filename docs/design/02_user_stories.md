@@ -1,5 +1,5 @@
 # 02. ユーザーストーリー
-- プロジェクト：iconkit ／ 版数：v0.3（2026-12-14） ／ インプット：[01_requirements.md](01_requirements.md)
+- プロジェクト：iconkit ／ 版数：v0.4（2026-12-14） ／ インプット：[01_requirements.md](01_requirements.md)
 
 > **3行で**
 > 1. 利用者は「オーナー（あなた）」と「AI エージェント」の 2 者です。
@@ -81,15 +81,17 @@ flowchart LR
 受け入れ基準：
 - Given ユーザー確認のうえ新しい SVG アイコン（例：`invoice-check`）を作った When `register_icon` を SVG・カテゴリ・説明・使う場面・タグ付きで呼ぶ Then サニタイズと検証が走り、SQLite に保存されて直後から `search_icons` / Web UI に現れる
 - Given 既に同じ `id` が存在する When `overwrite: false`（既定）で呼ぶ Then `CONFLICT` エラーになり誤上書きを防ぐ。`overwrite: true` を明示したときのみ更新される
-- Given `<script>` や `onclick=` を含む不正な SVG を渡す When `register_icon` を呼ぶ Then 危険要素が除去されるか `UNSAFE_SVG` として拒否される
+- Given `<script>` や `onclick=` を含む不正な SVG を渡す When `register_icon` を呼ぶ Then 許可リスト外の要素・属性が除去され（`removed_content` 警告）、`<style>` 要素を含む・描画要素が残らない場合は `UNSAFE_SVG` として拒否される
+- Given オーナーが確認済みにしたアイコンがある When AI が `overwrite: true` で上書き、または `delete_icon` を呼ぶ Then `FORBIDDEN` になり変更されない（D-50）
 
 ### US-005：Web UI で閲覧・コピー・D&D 登録・整理する 〔REQ-005, REQ-007, REQ-009, REQ-011〕 優先度：Must
 **オーナーとして、貯まった SVG を目で見て管理するために、Web 画面でプレビュー・コピー・複数 SVG の D&D 登録・メタデータ編集・削除をしたい。**
 
 受け入れ基準：
-- Given ブラウザで Web UI（`/`）を開く When 一覧が表示される Then プレビューサイズ（20/24/32px）・背景（明/暗）・検索・カテゴリ・登録経路（`mcp`/`web`）で絞り込みでき、1 クリックで `<svg>` をクリップボードにコピーできる
+- Given ブラウザで Web UI（`/`）を開く When 一覧が表示される Then プレビューサイズ（20/24/32/48px）・背景（明/暗）・検索・カテゴリ・作成経路（`mcp`/`web`）・要確認で絞り込みでき、1 クリックで `<svg>` をクリップボードにコピーできる（`http://` 経由でもコピーできる）
 - Given 手元に複数の `.svg` ファイルがある When Web UI にドラッグ＆ドロップ（または SVG 文字列貼付）する Then ファイル名から仮 ID を起こして一覧プレビューし、カテゴリ・説明等を入力して一括登録できる
-- Given AI が `mcp` 経由で登録したアイコンを確認する When 詳細パネルで説明・タグ・SVG を直して保存、または不要なものを削除する Then 即座に DB へ反映され MCP からも最新が参照される
+- Given AI が `mcp` 経由で登録したアイコンが「要確認」に入っている When 詳細パネルで説明・タグ・SVG・ID を直して保存するか「確認済みにする」を押す、または不要なものを削除する Then 即座に DB へ反映されて要確認から外れ、MCP からも最新が参照される
+- Given Web UI で編集中に AI が同じアイコンを上書きした When 保存する Then `STALE_WRITE` で上書きを防ぎ、入力内容を保ったまま最新版と見比べて再保存できる
 
 ### US-006：URL 設定だけでどの環境からも安全に接続する 〔REQ-001, REQ-006, REQ-010〕 優先度：Must
 **オーナーとして、複数の AI エージェントや別 PC から手間なく使うために、常駐サーバーの URL とトークンを設定するだけで接続したい。**
@@ -98,6 +100,7 @@ flowchart LR
 - Given `ikki-server` 上で `HOST=127.0.0.1` かつ `ICONKIT_TOKEN` 未設定で起動する When ローカルのエージェントから `http://127.0.0.1:3840/mcp` へ繋ぐ Then 認証なしで即座に 5 ツールが使える
 - Given `ICONKIT_TOKEN` を設定して起動する When リモート PC から `Authorization: Bearer <TOKEN>` 付きで `/mcp` を呼び、未認証リクエストを送る Then トークンありは成功し、なしは `401 UNAUTHORIZED` になる
 - Given `HOST=0.0.0.0` で起動しようとしたが `ICONKIT_TOKEN` が未設定である When サーバーを起動する Then 起動を拒否しエラーメッセージを出力して終了する
+- Given 無認証ローカルモードで起動している When オーナーがブラウザで開いた外部サイトが `127.0.0.1:3840` へ書き込みを試みる Then `Origin` / `Host` 検証で `403` になり何も変更されない
 
 ## このドキュメントで決まったこと
 - [ADR-009](adr/ADR-009-self-hosted-http-mcp-server.md)：Streamable HTTP MCP＋Web UI 統合による URL 接続（US-005, US-006）
